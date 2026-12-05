@@ -1,5 +1,7 @@
 # aiboss
 
+[![ci](https://github.com/boris951119/aiboss/actions/workflows/ci.yml/badge.svg)](https://github.com/boris951119/aiboss/actions/workflows/ci.yml)
+
 一个跑在本地、用真实浏览器会话工作的求职助手。翻岗位、读 HR 消息、判断"这岗是不是我的方向"，必要时替你回一句。
 
 **它不发群发，不刷招呼，不在后台偷偷跑。** 所有动作都发生在你已经登录的那个 Chrome 里，看得见，停得下。
@@ -81,3 +83,10 @@ open data/reply/review/draft_review.html
 本项目仅供个人求职自用：单账号、拟人节奏、复用本人的已登录会话。
 自动化操作可能违反平台用户协议，账号风险与合规责任由使用者自担。
 请勿用于批量注册、数据抓取、商业转售。
+
+## License
+
+[MIT](./LICENSE)。代码可自由使用、修改、商用，保留版权声明即可。
+
+CI 里有一道「隐私与密钥守门」（`.github/workflows/ci.yml`）：只要有人把手机号、token、`data/`
+或浏览器登录态提交上来，构建会直接失败。这不是防外人，是防未来的自己手滑。
