@@ -20,6 +20,35 @@ jobs:
       - name: 编译所有 .py
         run: python -m compileall -q -x '/(\.venv|data|knowledge)/' .
 
+  tests:
+    name: 单元测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 装最小依赖
+        run: |
+          python -m pip install -q --upgrade pip
+          pip install -q -r requirements-ci.txt
+      # 这些都是裸脚本（没走 unittest/pytest），所以逐个跑。
+      # 依赖真实数据的断言会在没有 data/ 时明确"跳过"，不算失败——
+      # 公开 clone 没有运行数据是正常状态。
+      - name: 跑测试脚本
+        run: |
+          set -e
+          for f in tests/test_core.py \
+                   tests/test_funnel.py \
+                   tests/test_timeframe.py \
+                   tests/test_dedupe_window.py \
+                   tests/test_send_guard.py; do
+            echo "=== $f ==="
+            python "$f"
+          done
+      - name: 发送闸门自测
+        run: python -m agents.reply.send --selftest
+
   privacy:
     name: 隐私与密钥守门
     runs-on: ubuntu-latest

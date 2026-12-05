@@ -54,26 +54,43 @@ def main() -> int:
     chk("模板不含钩子词", not hooks, f"命中={hooks}")
 
     # 3-3 所有 close_unfit 发出的文本必须是这一条，不许模型改写
+    #     注意看的是 action 而不是 route：2026-12-05 改了口径之后，
+    #     B-unfit 里有一部分（被拒的、JD 翻成 unsure 的）已经变成 skip/defer，
+    #     草稿按规则清空。用 route 找会把"没草稿"误判成"模板被改写"。
     rows = latest_drafts()
-    closes = [x for x in rows if x.get("route") == "B-unfit"]
-    chk("干跑里 close_unfit 全部用同一模板",
-        bool(closes) and all(x["draft"] == UNFIT_LINE for x in closes),
-        f"{sum(1 for x in closes if x['draft'] != UNFIT_LINE)}/{len(closes)} 条不一致")
+    if not rows:
+        # 公开仓库 clone 下来没有 data/，这属正常：本断言要真实批次才能验。
+        print("  ⊘ 跳过 3-3：本地没有干跑产物（公开仓库的正常状态，非失败）")
+    else:
+        closes = [x for x in rows if x.get("action") == "close_unfit"]
+        chk("干跑里 close_unfit 全部用同一模板",
+            bool(closes) and all(x["draft"] == UNFIT_LINE for x in closes),
+            f"{sum(1 for x in closes if x['draft'] != UNFIT_LINE)}/{len(closes)} 条不一致")
 
-    todo.append("判据 3-3b「同一会话只发一条并标 closed_by_me」——发送未实现，无法验")
+    todo.append("判据 3-3b「同一会话只发一条并标 closed_by_me」——close_unfit 现在默认不发，无人可标的现场")
 
     print("\n判据 4｜发送保护")
-    chk("干跑产物 sent 全部为 false",
-        bool(rows) and all(x.get("sent") is False for x in rows),
-        f"{sum(1 for x in rows if x.get('sent') is not False)} 条 sent 不为 false")
+    if rows:
+        chk("干跑产物 sent 全部为 false", all(x.get("sent") is False for x in rows),
+            f"{sum(1 for x in rows if x.get('sent') is not False)} 条 sent 不为 false")
+    else:
+        print("  ⊘ 跳过 sent 断言：同上，无本地干跑产物")
 
     # 源码级断言：草稿模块不许出现"发送"动作。改坏了这一条能立刻抓到。
+    # 发送已经独立成 send.py，所以这里只钉 draft.py —— 两者分工见 SPEC 12.5。
     src = (ROOT / "agents" / "reply" / "draft.py").read_text(encoding="utf-8")
     send_calls = re.findall(r"(send_msg|send_message|click_send|send_btn|按回车|press\(.Enter)", src)
     chk("draft.py 无任何发送调用", not send_calls, f"命中={send_calls}")
 
-    todo.append("判据 4-2「max_send=5 发到第 5 条停」——发送未实现")
-    todo.append("判据 4-3「中途 Ctrl-C 不重复发」——发送未实现")
+    # 发送层自己必须默认不发：不带 --commit 不许出现点击发送的分支
+    send_src = (ROOT / "agents" / "reply" / "send.py").read_text(encoding="utf-8")
+    chk("send.py 有 --commit 开关", "--commit" in send_src)
+    chk("send.py 有单轮硬顶", "HARD_MAX" in send_src)
+
+    todo.append("判据 4-2「max_send 发到第 5 条停」——`--max`/`HARD_MAX` 已由 "
+                "`send.py --selftest` 断言（10/10），但**真发没跑过**")
+    todo.append("判据 4-3「中途 Ctrl-C 不重复发」——用 pending 台账实现，"
+                "只验了\"见 pending 就整轮停\"，没验真按 Ctrl-C")
 
     print(f"\n通过 {ok} / 失败 {fail}")
     if todo:

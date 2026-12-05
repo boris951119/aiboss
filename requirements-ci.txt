@@ -1,0 +1,12 @@
+# CI / 无界面环境的最小依赖。
+#
+# 为什么不直接用 requirements.txt：那里有 pyobjc-*（只有 macOS 有），
+# 在 Linux/Windows 上 `pip install -r requirements.txt` 必然失败。
+# 这份只装"能跑测试和判定逻辑"的部分，不装视觉通道、不装向量库。
+#
+#    pip install -r requirements-ci.txt && python tests/test_send_guard.py
+
+httpx>=0.27
+pydantic>=2.6
+pyyaml>=6.0
+websockets>=12
