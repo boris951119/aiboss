@@ -1,0 +1,28 @@
+# ai-boss 依赖
+# 核心
+httpx>=0.27
+pydantic>=2.6
+pyyaml>=6.0
+pypdf>=4.0
+
+# 向量库
+chromadb>=0.5
+
+# 浏览器自动化（CDP 辅助通道）
+playwright>=1.45
+
+# 视觉自动化通道（主通道）：系统级鼠标键盘 + 截图 OCR
+pyobjc-core>=10.3
+pyobjc-framework-Cocoa>=10.3
+pyobjc-framework-Quartz>=10.3
+pyobjc-framework-Vision>=10.3
+pyobjc-framework-ApplicationServices>=10.3
+pillow>=10.0
+pyautogui>=0.9        # 备用输入通道
+
+# Web 前端
+fastapi>=0.110
+uvicorn>=0.29
+
+# 调度
+apscheduler>=3.10

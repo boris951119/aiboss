@@ -1,0 +1,84 @@
+# BOSS 视觉自动化配置（不碰 CDP / DOM，纯屏幕坐标操作）
+# 设计依据：用户方案 2026-12-03
+#   1) 用导航栏"职位"的绿色字确认这是 BOSS 岗位页
+#   2) 自动识别 Chrome 窗口坐标并记录，浏览器不需要固定大小
+#   3) 每处理完一个岗位立刻删掉截图（省内存）
+#   4) JD 用截图 OCR 读取，慢一点没关系，一个岗位一个岗位来
+
+site: "boss"
+
+window:
+  # 候选窗口所属应用名（真实 Chrome / Playwright Chromium）
+  owners:
+    - "Google Chrome"
+    - "Google Chrome for Testing"
+    - "Chromium"
+    - "Google Chrome Canary"
+  min_width: 900
+  min_height: 600
+  # 页面校验：窗口上部必须能 OCR 到这些文字
+  verify_texts: ["BOSS直聘", "职位"]
+  # 只在窗口上部这么多比例内找导航（不是切区域，只是搜索范围）
+  verify_top_ratio: 0.25
+  # 锚点文字的颜色（BOSS 导航栏"职位"选中态是青绿色）
+  anchor_text: "职位"
+  anchor_rgb: [0, 190, 190]
+  anchor_tolerance: 75      # RGB 欧氏距离容差
+
+regions:
+  # 相对窗口的比例 (x, y, w, h)，0~1
+  # 注意：窗口截图含浏览器工具栏，工具栏高度随窗口变化；
+  # 页面校验已改用文字锚点，这里的比例只用于滚动定位等粗粒度用途。
+  nav:        [0.00, 0.00, 1.00, 0.25]
+  job_list:   [0.08, 0.18, 0.32, 0.82]
+  detail:     [0.42, 0.16, 0.58, 0.84]
+  detail_jd:  [0.44, 0.35, 0.54, 0.60]   # JD 正文大致区域（OCR 全量后再按 y 过滤，这里仅用于滚动定位）
+
+timing:
+  # 步骤间隔 5-10 秒随机（用户要求）
+  step_min_sec: 5.0
+  step_max_sec: 10.0
+  # 低频长停顿，模拟真人离开
+  long_pause_probability: 0.12
+  long_pause_min_sec: 12.0
+  long_pause_max_sec: 25.0
+  # 点击后等待页面响应
+  click_settle_min_sec: 1.0
+  click_settle_max_sec: 2.5
+  # 详情页多屏滚动
+  jd_scroll_rounds: 7
+  # 按"正文可视高度"的比例滚动，而不是固定像素：
+  # 0.45~0.60 表示每次只走半屏多一点，上下两屏留 40%+ 重叠，
+  # 保证跨屏不丢行、断句的也能对上（用户要求：留冗余）
+  jd_scroll_ratio_min: 0.45
+  jd_scroll_ratio_max: 0.60
+  jd_scroll_min_px: 180
+  jd_scroll_max_px: 720
+  jd_scroll_settle_min_sec: 0.8
+  jd_scroll_settle_max_sec: 1.8
+  # 招呼间隔（防骚扰 HR）
+  greet_min_interval_sec: 45
+  greet_max_interval_sec: 150
+
+behavior:
+  mouse_move_min_sec: 0.25
+  mouse_move_max_sec: 0.70
+  click_jitter_px: 6          # 点击位置随机偏移，避免像素级精确
+  max_round_actions: 5        # 单轮最多处理几个岗位，防触发风控
+  require_scroll_between_clicks: true   # 两次点击之间必须插入滑动
+
+paths:
+  temp_dir: "data/visual/tmp"
+  report_dir: "data/visual/report"
+  keep_screenshots: false     # 默认处理后即删
+  # 复用同一个截图文件（cur.png），新截图覆盖旧的：
+  # 占用恒定 1 张图，且不用反复删文件（长跑会被系统"批量删除保护"打断）
+  reuse_single_shot: true
+
+# 详情区文字解析用的标记
+text_markers:
+  jd_start: ["职位描述", "岗位职责", "工作职责", "职位详情"]
+  jd_end: ["公司介绍", "工商信息", "工作地址", "职位发布者", "举报", "查看更多信息"]
+  greet_button: ["立即沟通", "继续沟通"]
+  salary_pattern: "\\d+\\s*-\\s*\\d+\\s*[Kk]"
+  hr_markers: ["HR", "招聘者", "人事", "经理", "总监", "主管", "在招职位"]

@@ -1,0 +1,20 @@
+# 运行数据：里面有 HR 姓名、手机号、对话原文，属于第三方个人信息，绝不入库
+data/
+knowledge/
+
+# 研究笔记（含逆向接口记录），按需自己决定是否公开
+reference/
+
+# 本地环境
+.venv/
+__pycache__/
+*.pyc
+.rollback/
+.DS_Store
+
+# 个人信息与密钥
+config/profile.yaml
+.env
+
+# 日志
+*.log

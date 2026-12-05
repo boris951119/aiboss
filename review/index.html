@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>投递复盘台</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #fff; --line: #e6e8ec; --text: #1a1d21; --muted: #6b7280;
+    --teal: #0f766e; --teal-soft: #ecfdf5; --green: #16a34a; --gray: #9ca3af;
+    --red: #dc2626; --orange: #ea580c; --amber: #ca8a04;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 14px/1.65 -apple-system, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    display: flex; flex-direction: column;
+  }
+  button, select { font: inherit; cursor: pointer; }
+
+  header {
+    background: var(--panel); border-bottom: 1px solid var(--line);
+    padding: 11px 18px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  }
+  .brand { font-weight: 650; font-size: 15px; letter-spacing: .2px; white-space: nowrap; }
+  .brand span { color: var(--teal); }
+  select.ds {
+    border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px;
+    font-size: 12.5px; background: #fff; color: var(--text); max-width: 190px;
+  }
+  .stats { display: flex; gap: 12px; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+  .stats b { color: var(--text); font-weight: 600; margin-left: 2px; }
+  .grow { flex: 1; }
+  .tabs { display: flex; gap: 5px; }
+  .tab {
+    border: 1px solid var(--line); background: #fff; color: var(--muted);
+    padding: 4px 10px; border-radius: 999px; font-size: 12.5px;
+  }
+  .tab.on { background: var(--teal); border-color: var(--teal); color: #fff; }
+  .btn {
+    border: 1px solid var(--line); background: #fff; color: var(--text);
+    padding: 5px 11px; border-radius: 8px; font-size: 12.5px; white-space: nowrap;
+  }
+  .btn:hover { border-color: #cbd5e1; }
+  .btn.primary { background: var(--teal); border-color: var(--teal); color: #fff; font-weight: 600; }
+  .btn:disabled { opacity: .55; cursor: progress; }
+  .bar { height: 3px; background: #eef0f3; }
+  .bar > i { display: block; height: 100%; background: var(--teal); width: 0; transition: width .3s; }
+
+  main { flex: 1; display: grid; grid-template-columns: 336px 1fr; min-height: 0; }
+  .list { border-right: 1px solid var(--line); overflow-y: auto; background: var(--panel); }
+  .row {
+    padding: 9px 12px; border-bottom: 1px solid #f1f2f4; cursor: pointer;
+    display: flex; gap: 8px; align-items: center;
+  }
+  .row:hover { background: #fafbfc; }
+  .row.on { background: var(--teal-soft); box-shadow: inset 3px 0 0 var(--teal); }
+  .row .no { flex: 0 0 auto; width: 22px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .row .body { flex: 1; min-width: 0; }
+  .row .t { font-weight: 550; font-size: 13px; }
+  .row .t span, .row .m { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+  .row .m { color: var(--muted); font-size: 11.5px; }
+  .dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; margin-top: 7px; }
+  .dot.apply { background: var(--green); }
+  .dot.skip { background: var(--gray); }
+  .badge {
+    flex: 0 0 auto; font-size: 11px; font-weight: 600; padding: 1px 7px;
+    border-radius: 999px; background: #eef2f1; color: var(--teal);
+  }
+  .badge.q { background: #f3f4f6; color: var(--muted); font-weight: 500; }
+  .badge.d { background: #fff7ed; color: var(--orange); }
+  .badge.v-apply { background: #effaf2; color: #15803d; }
+  .badge.v-skip { background: #fdf1f4; color: #b4335a; }
+  .badge.v-border { background: #fdf8ec; color: var(--amber); }
+  .mark { flex: 0 0 auto; font-style: normal; font-size: 12px; font-weight: 700; width: 12px; text-align: center; }
+  .mark.ok { color: var(--green); }
+  .mark.no { color: var(--red); }
+
+  .detail { overflow-y: auto; padding: 20px 26px 0; display: flex; flex-direction: column; }
+  .h1 { font-size: 19px; font-weight: 650; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 12.5px; display: flex; gap: 9px; align-items: center; flex-wrap: wrap; }
+  .pill {
+    font-size: 11.5px; padding: 1px 8px; border-radius: 999px;
+    background: #f1f5f4; color: var(--teal); border: 1px solid #d7e6e3;
+  }
+  .pill.apply { background: #effaf2; color: #15803d; border-color: #c9ecd5; }
+  .pill.skip { background: #f4f5f7; color: #61656d; border-color: #e3e5e9; }
+  .pill.flag { background: #fdf1f4; color: #b4335a; border-color: #f3d3dd; }
+  .pill.ok { background: #effaf2; color: #15803d; border-color: #c9ecd5; }
+  .pill.no { background: #fdf1f4; color: #b4335a; border-color: #f3d3dd; }
+  .veil {
+    margin-top: 13px; padding: 12px 14px; background: #f8fafc;
+    border: 1px dashed #cbd5e1; border-radius: 8px; font-size: 12.8px;
+    color: #475569; display: flex; gap: 12px; align-items: center; justify-content: space-between;
+  }
+  .veil b { color: #1f2937; }
+  .legend { font-size: 11px; color: var(--muted); margin-top: 5px; }
+  .issues { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; margin-top: 7px; }
+  .issue {
+    border: 1px solid var(--line); background: #fff; color: var(--muted);
+    border-radius: 999px; padding: 2px 9px; font-size: 11px;
+  }
+  .issue.on { background: #fef2f2; border-color: #fecaca; color: #b91c1c; font-weight: 600; }
+  .issue-tip { font-size: 11px; color: var(--muted); margin-right: 2px; }
+  .why {
+    margin: 13px 0 0; padding: 10px 13px; background: #fffdf4;
+    border: 1px solid #f3e9c8; border-left: 3px solid #e3b93c; border-radius: 6px;
+    font-size: 12.8px; color: #5b4a1f;
+  }
+  .why b { font-weight: 600; color: #8a6a12; }
+  .ev { margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .evh {
+    padding: 6px 12px; background: #f7f9fa; border-bottom: 1px solid var(--line);
+    font-size: 12px; color: var(--muted); display: flex; justify-content: space-between;
+  }
+  .evr { display: flex; gap: 10px; padding: 7px 12px; font-size: 12.8px; line-height: 1.6; }
+  .evr + .evr { border-top: 1px solid #f4f5f7; }
+  .evt { flex: 0 0 40px; font-size: 11.5px; font-weight: 600; padding-top: 2px; }
+  .evr.ok .evt { color: var(--teal); }
+  .evr.no .evt { color: #c0456b; }
+  .evq { flex: 1 1 0; min-width: 0; color: #23262b; }
+  .evq::before { content: "JD："; color: var(--muted); font-size: 11.5px; }
+  .eva { flex: 1 1 0; min-width: 0; color: #55606b; }
+  .eva::before { content: "简历："; color: var(--muted); font-size: 11.5px; }
+  .eva.none { color: #a8b0b8; font-style: italic; }
+  .sect { margin-top: 16px; font-size: 12px; color: var(--muted); letter-spacing: .4px; }
+  .jd {
+    margin-top: 6px; white-space: pre-wrap; word-break: break-word;
+    font-size: 13.2px; line-height: 1.85; color: #23262b; padding-bottom: 10px;
+  }
+  .jd.empty { color: var(--muted); font-style: italic; }
+
+  .batchbox {
+    margin-top: 16px; padding: 11px 13px; background: #f8fafc;
+    border: 1px solid #e3e8ef; border-left: 3px solid var(--teal); border-radius: 6px;
+  }
+  .batchbox .bt { font-size: 12.5px; font-weight: 600; color: #334155; }
+  .batchbox textarea { margin-top: 7px; width: 100%; min-height: 62px; }
+
+  .scorebox {
+    position: sticky; bottom: 0; margin-top: auto; background: var(--panel);
+    border-top: 1px solid var(--line); padding: 11px 26px 13px;
+    margin-left: -26px; margin-right: -26px;
+  }
+  .scores { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .s {
+    width: 38px; height: 34px; border-radius: 8px; border: 1px solid var(--line);
+    background: #fff; color: #4b5563; font-weight: 600; font-size: 14px;
+  }
+  .s:hover { border-color: #cbd5e1; }
+  .s.on { color: #fff; border-color: transparent; }
+  .s.on[data-v="1"] { background: #dc2626; }
+  .s.on[data-v="2"] { background: #ea580c; }
+  .s.on[data-v="3"] { background: #ca8a04; }
+  .s.on[data-v="4"] { background: #16a34a; }
+  .s.on[data-v="5"] { background: #0f766e; }
+  .scale { font-size: 11.5px; color: var(--muted); margin-left: 2px; }
+  .editor { display: flex; gap: 8px; margin-top: 8px; align-items: flex-start; }
+  textarea {
+    flex: 1; min-height: 42px; max-height: 130px; resize: vertical;
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+    font: inherit; font-size: 12.8px; color: var(--text); background: #fff;
+  }
+  textarea:focus { outline: 2px solid #cdeae5; border-color: var(--teal); }
+  .save {
+    background: var(--teal); color: #fff; border: 0; border-radius: 8px;
+    padding: 0 15px; height: 42px; font-weight: 600; white-space: nowrap;
+  }
+  .save:disabled { background: #cbd5e1; cursor: not-allowed; }
+  .hint { font-size: 11px; color: var(--muted); margin-top: 6px; display: flex; gap: 10px; flex-wrap: wrap; }
+  .hint .ok { color: var(--green); }
+  .hint .warn { color: var(--orange); }
+  kbd {
+    background: #f3f4f6; border: 1px solid #e5e7eb; border-bottom-width: 2px;
+    border-radius: 4px; padding: 0 4px; font-size: 10.5px; font-family: inherit;
+  }
+  .toast {
+    position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%) translateY(8px);
+    background: #111827; color: #fff; padding: 7px 14px; border-radius: 999px;
+    font-size: 12.5px; opacity: 0; pointer-events: none; transition: all .22s; z-index: 30;
+  }
+  .toast.on { opacity: .95; transform: translateX(-50%) translateY(0); }
+  .empty { margin: auto; color: var(--muted); text-align: center; font-size: 13px; }
+
+  .modal {
+    position: fixed; inset: 0; background: rgba(15,23,42,.45); display: none;
+    align-items: center; justify-content: center; z-index: 40; padding: 40px;
+  }
+  .modal.on { display: flex; }
+  .modal .box {
+    background: #fff; border-radius: 10px; width: min(900px, 100%); max-height: 100%;
+    display: flex; flex-direction: column; padding: 16px 18px; gap: 10px;
+  }
+  .modal h3 { margin: 0; font-size: 14px; }
+  .modal textarea { width: 100%; flex: 1; min-height: 320px; font-size: 12px; font-family: ui-monospace, monospace; }
+  .modal .row2 { display: flex; gap: 8px; justify-content: flex-end; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">投递复盘台 <span>·</span> ai-boss</div>
+  <select class="ds" id="ds"></select>
+  <div class="stats">
+    <div>已评<b id="s-done">0</b>/<b id="s-size">0</b></div>
+    <div>记录<b id="s-total">0</b></div>
+    <div>投递<b id="s-apply">0</b></div>
+    <div id="s-acc-wrap" title="只算有明确结论的；3 分「边界」不进分母">准确率<b id="s-acc">—</b></div>
+    <div id="s-draft-wrap" style="display:none">草稿<b id="s-draft">0</b></div>
+  </div>
+  <div class="grow"></div>
+  <div class="tabs" id="tabs">
+    <button class="tab on" data-f="pending">待评</button>
+    <button class="tab" data-f="all">全部</button>
+    <button class="tab" data-f="apply">已投</button>
+    <button class="tab" data-f="skip">跳过</button>
+  </div>
+  <button class="btn" id="blind" title="打分前不显示 AI 的结论和理由，避免被带偏">盲评 开</button>
+  <button class="btn primary" id="export">导出 CSV</button>
+  <button class="btn" id="reload">刷新</button>
+</header>
+<div class="bar"><i id="prog"></i></div>
+
+<main>
+  <div class="list" id="list"></div>
+  <div class="detail" id="detail"><div class="empty">加载中…</div></div>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<div class="modal" id="modal">
+  <div class="box">
+    <h3>导出内容（可直接全选复制到 Excel）</h3>
+    <textarea id="csv" readonly></textarea>
+    <div class="row2">
+      <button class="btn" id="copy">复制</button>
+      <button class="btn" id="close-modal">关闭</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const S = {
+  ds: 'round1', meta: {size: 0, batch: 1}, items: [], batches: {},
+  filter: 'pending', idx: -1, score: null, note: '', issue: [], dirty: false,
+  draftTimer: null, batchTimer: null, savedAt: null, saving: false,
+  blind: true, revealId: null
+};
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const hhmm = (t) => (t || '').slice(11, 16);
+/* 打分口径：1-5 只评「这条该不该投」，不是评 AI 判得对不对 */
+const LABEL = {1:'误投 · 完全不该投', 2:'不该投', 3:'边界 · 可投可不投', 4:'该投', 5:'必须投 · 不投就亏'};
+const VERDICT = {1:'skip', 2:'skip', 3:'border', 4:'apply', 5:'apply'};
+const VTEXT = {apply:'应投', skip:'应跳', border:'边界'};
+/* 错因分类：使用者参与修复的入口，多选；提交后用于聚合"哪类错最多" */
+const ISSUES = ['硬门槛漏判', '桥接放水', '赛道漏判', '软要求误计入', '抽取错误', '边界难判'];
+function humanVerdict(score) { return VERDICT[score] || ''; }
+/* 一致性由代码算：边界（3 分）不进分母，返回 null */
+function agreeOf(score, decision) {
+  const v = humanVerdict(score);
+  if (!v || v === 'border') return null;
+  return v === decision;
+}
+
+function toast(msg) {
+  const el = $('toast'); el.textContent = msg; el.classList.add('on');
+  clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('on'), 2200);
+}
+function nowHms() {
+  const d = new Date();
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+}
+
+/* ---------------- 加载 ---------------- */
+async function loadDatasets() {
+  const r = await fetch('/api/datasets');
+  const d = await r.json();
+  const list = (d.datasets || []);
+  $('ds').innerHTML = list.map(x =>
+    `<option value="${x.key}">${esc(x.label)}（${x.reviewed}/${Math.max(x.size, x.total)}）</option>`
+  ).join('');
+  // 默认落在"还没评完的那一轮"：round1 评完 → 自动跳 round2；未分组只作兜底
+  const pick = list.find(x => x.key !== 'ungrouped'
+                             && x.reviewed < Math.max(x.size || 0, x.total || 0))
+    || list.find(x => x.key !== 'ungrouped')
+    || list[0];
+  S.ds = pick ? pick.key : 'round1';
+  $('ds').value = S.ds;
+}
+
+async function loadItems() {
+  const r = await fetch('/api/items?set=' + encodeURIComponent(S.ds));
+  const d = await r.json();
+  if (!d.ok) { toast('读取失败：' + (d.error || '')); return; }
+  S.items = d.items || [];
+  S.meta = d.dataset || {size: 0, batch: 1};
+  S.batches = d.batches || {};
+  const st = d.stats || {};
+  $('s-done').textContent = st.reviewed || 0;
+  $('s-size').textContent = Math.max(S.meta.size || 0, st.total || 0);
+  $('s-total').textContent = st.total || 0;
+  $('s-apply').textContent = st.applied || 0;
+  $('s-draft').textContent = st.drafted || 0;
+  $('s-draft-wrap').style.display = st.drafted ? '' : 'none';
+  const size = Math.max(S.meta.size || 0, st.total || 1);
+  $('prog').style.width = Math.min(100, Math.round((st.reviewed || 0) / size * 100)) + '%';
+  S.idx = -1;
+  paintAccuracy();
+  render();
+}
+
+function visible() {
+  // 早期调试记录没存 JD 正文，看不到内容就无法评分，不占"待评"名额
+  if (S.filter === 'pending') return S.items.filter(i => !i.fb && !!i.body_len);
+  if (S.filter === 'apply') return S.items.filter(i => i.decision === 'apply');
+  if (S.filter === 'skip') return S.items.filter(i => i.decision === 'skip');
+  return S.items;
+}
+
+function render() {
+  const list = visible();
+  const box = $('list');
+  if (!list.length) {
+    box.innerHTML = '<div style="padding:24px 14px;color:#9ca3af;font-size:12.5px;text-align:center">'
+      + (S.filter === 'pending' ? '这个测试集里没有待评记录<br>切到「全部」看看' : '没有记录') + '</div>';
+    $('detail').innerHTML = `<div class="empty">这个测试集还没有投递记录。<br>
+      跑一次 <code>cdp_run.py --set ${esc(S.ds)} --limit 10</code>，
+      记录会自动出现在这里。<br>
+      <span style="font-size:12px">（备选通道：<code>visual_run.py --set ${esc(S.ds)}</code>）</span></div>`;
+    return;
+  }
+  box.innerHTML = list.map((it, i) => {
+    const fb = it.fb;
+    const score = fb ? fb.score : (it.draft && it.draft.score ? it.draft.score : null);
+    const v = humanVerdict(score);
+    const badge = !it.body_len ? '<span class="badge q">无正文</span>'
+      : (score ? `<span class="badge ${v ? 'v-' + v : 'd'}">${score}</span>`
+               : '<span class="badge q">待评</span>');
+    const ag = (score && it.decision) ? agreeOf(score, it.decision) : null;
+    const mark = ag === null ? '' : (ag ? '<i class="mark ok">✓</i>' : '<i class="mark no">✗</i>');
+    const dotCls = (S.blind && !fb) ? 'dot' : `dot ${it.decision}`;
+    return `<div class="row${i === S.idx ? ' on' : ''}" data-i="${i}">
+      <div class="no">#${it.no}</div>
+      <i class="${dotCls}"></i>
+      <div class="body">
+        <div class="t"><span>${esc(it.title || '（未识别标题）')}</span></div>
+        <div class="m">${esc(it.company || '—')} · ${esc(it.salary || '—')}</div>
+      </div>
+      ${mark}${badge}
+    </div>`;
+  }).join('');
+  box.querySelectorAll('.row').forEach(el => {
+    el.onclick = () => select(+el.dataset.i);
+  });
+  if (S.idx < 0 || S.idx >= list.length) S.idx = 0;
+  select(S.idx);
+}
+
+/* ---------------- 详情 ---------------- */
+function select(i) {
+  const list = visible();
+  if (!list.length) return;
+  flushDraft();                       // 切走前把当前编辑落盘
+  S.idx = Math.max(0, Math.min(i, list.length - 1));
+  const it = list[S.idx];
+  document.querySelectorAll('.row').forEach((el, k) => el.classList.toggle('on', k === S.idx));
+
+  const src = it.fb || it.draft || {};
+  S.score = src.score ?? null;
+  S.note = src.note || '';
+  S.issue = (src.issue_types || []).slice();
+  S.dirty = false;
+  S.savedAt = src.ts ? src.ts.slice(11, 19) : null;
+
+  // 复评条目在打分前没有 decision，不能落到「跳过」那一支，否则直接给了答案
+  const dec = it.decision === 'apply' ? '投递'
+            : it.decision === 'skip' ? '跳过' : '盲评';
+  const cls = it.decision === 'apply' ? 'apply'
+            : it.decision === 'skip' ? 'skip' : '';
+  const isBatch = (S.meta.batch || 1) > 1;
+  const bnotes = S.batches || {};
+  const bkey = String(it.batch);
+  const bnote = (bnotes[bkey] || {}).note || '';
+  const same = S.items.filter(x => x.batch === it.batch);
+  const bstart = same.length ? Math.min(...same.map(x => x.no)) : it.no;
+  const bend = same.length ? Math.max(...same.map(x => x.no)) : it.no;
+
+  // 盲评：没打过分就先不给看 AI 的结论 / 理由 / 逐条对照，避免"看到答案再打分"
+  const showAI = !S.blind || !!it.fb || S.revealId === it.id;
+  // score 有时是 {total: 0.74} 这种对象（新格式），有时是纯数字（老记录）
+  const sim = (it.score && typeof it.score === 'object')
+    ? (it.score.total ?? it.score.score ?? null) : it.score;
+
+  const ag = (it.fb && it.decision) ? agreeOf(it.fb.score, it.decision) : null;
+  const agPill = ag === null ? ''
+    : (ag ? '<span class="pill ok">与 AI 一致</span>'
+          : '<span class="pill no">与 AI 不一致</span>');
+  const noteTip = (S.score && agreeOf(S.score, it.decision) === false)
+    ? '和 AI 结论不一致，写一句为什么（这条会当反例用）'
+    : '一句话原因，例如：要 3 年 ROS2 经验，我是产品岗，明显不该投';
+
+  $('detail').innerHTML = `
+    <div class="h1">${esc(it.title || '（未识别标题）')}</div>
+    <div class="sub">
+      <span>#${it.no}</span><span>·</span>
+      <span>${esc(it.company || '公司未识别')}</span><span>·</span>
+      <span>${esc(it.salary || '薪资未知')}</span><span>·</span>
+      <span>${(it.time || '').slice(0, 10)} ${hhmm(it.time)}</span>
+      ${showAI ? `<span class="pill ${cls}">AI 判定：${dec}</span>` : ''}
+      ${(showAI && it.greeted) ? '<span class="pill apply">已打招呼</span>' : ''}
+      ${(showAI && sim != null) ? `<span class="pill">相似度 ${Number(sim).toFixed(2)}</span>` : ''}
+      ${it.fb ? `<span class="pill apply">已评 ${it.fb.score} 分 · ${VTEXT[humanVerdict(it.fb.score)] || ''}</span>${agPill}` : ''}
+      ${it.policy_version ? `<span class="pill">规则 ${esc(it.policy_version)}</span>` : ''}
+      ${(it.fb && it.fb.issue_types && it.fb.issue_types.length)
+        ? `<span class="pill flag">错因：${esc(it.fb.issue_types.join(' / '))}</span>` : ''}
+      ${(showAI && it.flags && it.flags.length) ? `<span class="pill flag">${esc(it.flags.join(' / '))}</span>` : ''}
+    </div>
+    ${showAI ? `
+    <div class="why"><b>判定理由：</b>${esc(it.reason || '（无）')}</div>
+    ${(it.evidence && it.evidence.length) ? `
+    <div class="ev">
+      <div class="evh">
+        <span>逐条对照 · 判断凭什么</span>
+        <span>${it.evidence.filter(e => e.met).length} / ${it.evidence.length} 条满足</span>
+      </div>
+      ${it.evidence.map(e => `
+      <div class="evr ${e.met ? 'ok' : 'no'}">
+        <span class="evt">${e.met ? '满足' : '缺失'}</span>
+        <span class="evq">${esc(e.requirement || '')}</span>
+        <span class="eva ${e.resume_fact ? '' : 'none'}">${esc(e.resume_fact || '简历中未见')}</span>
+      </div>`).join('')}
+    </div>` : ''}` : `
+    <div class="veil">
+      <div><b>AI 结论已隐藏。</b>先只看简历和 JD 自己判断这条该不该投，打完分再对照 —— 否则很容易变成"评 AI 判得对不对"。</div>
+      <button class="btn" id="reveal">我要看 AI 结论</button>
+    </div>`}
+    <div class="sect">JD 正文 · ${it.body_len || 0} 字</div>
+    <div class="jd ${it.body ? '' : 'empty'}">${it.body ? esc(it.body) : '（这条记录没有存正文，只有判定结果）'}</div>
+    ${!it.body_len ? '<div class="veil" style="margin-top:8px">这条早期调试记录没有保存 JD 正文，无法评分，也不占「待评」名额。</div>' : ''}
+    ${isBatch ? `
+    <div class="batchbox">
+      <div class="bt">本组小结 · 第 ${it.batch} 组（第 ${bstart}–${bend} 条）</div>
+      <textarea id="bnote" placeholder="这 ${bend - bstart + 1} 条的整体情况：哪几条你觉得该投 / 不该投，AI 的结论错在哪、属于哪一类错">${esc(bnote)}</textarea>
+      <div class="hint" id="bst">${bnote ? '已保存小结' : '改完自动存草稿，不用手动保存'}</div>
+    </div>` : ''}
+    <div class="scorebox">
+      <div class="scores">
+        <span class="scale" title="评的是这条该不该投（含城市/薪资/方向/能力），不是评 AI 判得对不对">这条该不该投</span>
+        ${[1,2,3,4,5].map(v => `<button class="s${S.score === v ? ' on' : ''}" data-v="${v}">${v}</button>`).join('')}
+        <span class="scale" id="scale-txt"></span>
+      </div>
+      <div class="legend">1 误投 · 2 不该投 · 3 边界（不计入准确率） · 4 该投 · 5 必须投</div>
+      <div class="issues">
+        <span class="issue-tip">错因（选填，可多选）</span>
+        ${ISSUES.map(x => `<button class="issue${S.issue.includes(x) ? ' on' : ''}" data-x="${x}">${x}</button>`).join('')}
+      </div>
+      <div class="editor">
+        <textarea id="note" placeholder="${esc(noteTip)}">${esc(S.note)}</textarea>
+        <button class="save" id="save">保存并下一个</button>
+      </div>
+      <div class="hint">
+        <span><kbd>1</kbd>–<kbd>5</kbd> 打分 · <kbd>J</kbd>/<kbd>K</kbd> 切换 · <kbd>⌘/Ctrl</kbd>+<kbd>Enter</kbd> 保存</span>
+        <span id="save-state" class="${S.savedAt ? 'ok' : ''}">${S.savedAt ? '草稿已保存 ' + S.savedAt : '未保存'}</span>
+      </div>
+    </div>`;
+
+  document.querySelectorAll('.s').forEach(b => b.onclick = () => setScore(+b.dataset.v));
+  document.querySelectorAll('.issue').forEach(b => b.onclick = () => setIssue(b.dataset.x));
+  if ($('reveal')) $('reveal').onclick = () => { S.revealId = it.id; select(S.idx); };
+  $('save').onclick = save;
+  $('note').addEventListener('input', (e) => { S.note = e.target.value; S.dirty = true; scheduleDraft(); });
+  if (isBatch) {
+    $('bnote').addEventListener('input', (e) => scheduleBatch(e.target.value));
+  }
+  paintScore();
+}
+
+function paintScore() {
+  document.querySelectorAll('.s').forEach(b => b.classList.toggle('on', +b.dataset.v === S.score));
+  const t = $('scale-txt');
+  if (t) t.textContent = S.score
+    ? `${LABEL[S.score]}｜记为「${VTEXT[humanVerdict(S.score)]}」` : '';
+  const sv = $('save'); if (sv) sv.disabled = !S.score || S.saving;
+}
+
+function setScore(v) {
+  S.score = v; S.dirty = true; paintScore(); scheduleDraft();
+}
+
+function setIssue(x) {
+  const i = S.issue.indexOf(x);
+  if (i >= 0) S.issue.splice(i, 1); else S.issue.push(x);
+  document.querySelectorAll('.issue').forEach(b => b.classList.toggle('on', S.issue.includes(b.dataset.x)));
+  S.dirty = true; scheduleDraft();
+}
+
+/* ---------------- 草稿（防崩溃） ---------------- */
+function currentItem() { return visible()[S.idx] || null; }
+
+function scheduleDraft() {
+  clearTimeout(S.draftTimer);
+  S.draftTimer = setTimeout(flushDraft, 400);
+}
+
+async function flushDraft() {
+  clearTimeout(S.draftTimer);
+  const it = currentItem();
+  if (!it || !S.dirty) return;
+  const payload = { set: S.ds, id: it.id, score: S.score, note: S.note,
+                    issue_types: S.issue.slice() };
+  try {
+    const r = await fetch('/api/draft', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload)
+    });
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.error || 'HTTP ' + r.status);
+    S.dirty = false;
+    S.savedAt = (d.saved_at || '').slice(11, 19);
+    it.draft = d.draft;
+    const el = $('save-state');
+    if (el) { el.textContent = '草稿已保存 ' + S.savedAt; el.className = 'ok'; }
+  } catch (e) {
+    const el = $('save-state');
+    if (el) { el.textContent = '草稿没存上：' + e.message; el.className = 'warn'; }
+  }
+}
+
+function scheduleBatch(note) {
+  clearTimeout(S.batchTimer);
+  const it = currentItem();
+  if (!it) return;
+  S.batchTimer = setTimeout(async () => {
+    const st = $('bst');
+    try {
+      const r = await fetch('/api/batch', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ set: S.ds, batch: it.batch, note })
+      });
+      const d = await r.json();
+      if (!d.ok) throw new Error(d.error || '');
+      if (st) { st.textContent = '小结已保存 ' + (d.saved_at || '').slice(11, 19); st.className = 'hint ok'; }
+      S.batches[String(it.batch)] = d.batch;
+    } catch (e) {
+      if (st) { st.textContent = '小结没存上：' + e.message; st.className = 'hint warn'; }
+    }
+  }, 600);
+}
+
+/* ---------------- 提交 ---------------- */
+async function save() {
+  await flushDraft();
+  const it = currentItem();
+  if (!it) return;
+  if (!S.score) { toast('先打个分（1-5）'); return; }
+  S.saving = true; paintScore();
+  try {
+    const r = await fetch('/api/feedback', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ id: it.id, set: S.ds, score: S.score, note: S.note,
+        issue_types: S.issue.slice(), policy_version: it.policy_version || '',
+        title: it.title, company: it.company, decision: it.decision })
+    });
+    const res = await r.json();
+    if (!res.ok) throw new Error(res.error || 'HTTP ' + r.status);
+    const moved = res.feedback.set && res.feedback.set !== S.ds;
+    it.fb = res.feedback;
+    it.draft = null;
+    const ag = agreeOf(S.score, it.decision);
+    toast(moved ? `已存到「${res.feedback.set}」（这页数据偏旧，刷新后可见）`
+                : `已保存 ${S.score} 分 · ${ag === null ? '边界，不计准确率'
+                    : (ag ? '与 AI 一致' : '与 AI 不一致')}`);
+    refreshCounters();
+    const keep = it;
+    if (S.filter === 'pending') {
+      render();
+      if (!visible().length) toast('这一轮 ' + S.items.length + ' 条评完了 🎉');
+    } else {
+      const rest = visible().filter(x => !x.fb);
+      if (rest.length) { S.idx = visible().indexOf(rest[0]); render(); }
+      else { S.idx = visible().indexOf(keep); render(); }
+    }
+  } catch (e) {
+    toast('保存失败：' + e.message + '（草稿还在，刷新不丢）');
+  } finally {
+    S.saving = false; paintScore();
+  }
+}
+
+function refreshCounters() {
+  const done = S.items.filter(i => i.fb).length;
+  const drafted = S.items.filter(i => i.draft && !i.fb).length;
+  $('s-done').textContent = done;
+  $('s-draft').textContent = drafted;
+  $('s-draft-wrap').style.display = drafted ? '' : 'none';
+  const size = Math.max(S.meta.size || 0, S.items.length || 1);
+  $('prog').style.width = Math.min(100, Math.round(done / size * 100)) + '%';
+  paintAccuracy();
+}
+
+/* 准确率 = 人工结论 与 AI 判定 相同的条数 / 有明确结论的条数（3 分不进分母） */
+function paintAccuracy() {
+  const judged = S.items.filter(i => i.fb && agreeOf(i.fb.score, i.decision) !== null);
+  const agree = judged.filter(i => agreeOf(i.fb.score, i.decision)).length;
+  const el = $('s-acc');
+  if (el) el.textContent = judged.length
+    ? `${agree}/${judged.length} · ${Math.round(agree / judged.length * 100)}%` : '—';
+}
+
+/* ---------------- 导出 ---------------- */
+async function exportCsv() {
+  const btn = $('export');
+  btn.disabled = true; btn.textContent = '导出中…';
+  try {
+    const r = await fetch('/api/export.csv?set=' + encodeURIComponent(S.ds));
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const rows = r.headers.get('X-Row-Count') || '?';
+    const cd = r.headers.get('Content-Disposition') || '';
+    const name = (cd.match(/filename="([^"]+)"/) || [])[1] || 'feedback.csv';
+    // 必须按字节取，不能先 decode：Response.text() 会吃掉 BOM，Excel 就乱码了
+    const buf = await r.arrayBuffer();
+    const blob = new Blob([buf], {type: 'text/csv;charset=utf-8'});
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    toast(`已导出 ${rows} 行 → ${name}`);
+    // 下载被拦（预览面板 / iframe）时给一个可复制视图兜底
+    setTimeout(() => {
+      if (document.hasFocus && !document.hasFocus()) {
+        showCsv(new TextDecoder('utf-8').decode(buf));
+      }
+    }, 600);
+  } catch (e) {
+    toast('导出失败：' + e.message);
+    try {
+      const r2 = await fetch('/api/export.csv?set=' + encodeURIComponent(S.ds));
+      showCsv(new TextDecoder('utf-8').decode(await r2.arrayBuffer()));
+    } catch (_) { /* ignore */ }
+  } finally {
+    btn.disabled = false; btn.textContent = '导出 CSV';
+  }
+}
+
+function showCsv(text) {
+  $('csv').value = text;
+  $('modal').classList.add('on');
+}
+$('close-modal').onclick = () => $('modal').classList.remove('on');
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('csv').value); toast('已复制'); }
+  catch (_) { $('csv').select(); document.execCommand('copy'); toast('已复制'); }
+};
+
+/* ---------------- 事件 ---------------- */
+document.addEventListener('keydown', (e) => {
+  const tag = (document.activeElement || {}).tagName;
+  const typing = tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT';
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); save(); return; }
+  if (typing) return;
+  if (/^[1-5]$/.test(e.key)) { e.preventDefault(); setScore(+e.key); }
+  else if (e.key === 'j' || e.key === 'ArrowDown') { e.preventDefault(); select(S.idx + 1); }
+  else if (e.key === 'k' || e.key === 'ArrowUp') { e.preventDefault(); select(S.idx - 1); }
+  else if (e.key === 'Enter') { e.preventDefault(); save(); }
+});
+
+$('tabs').onclick = (e) => {
+  const b = e.target.closest('.tab'); if (!b) return;
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t === b));
+  S.filter = b.dataset.f; S.idx = 0; render();
+};
+$('ds').onchange = (e) => { S.ds = e.target.value; S.filter = 'pending'; S.idx = -1; S.revealId = null; loadItems(); };
+$('blind').onclick = () => {
+  S.blind = !S.blind;
+  $('blind').textContent = '盲评 ' + (S.blind ? '开' : '关');
+  S.revealId = null;
+  render();
+};
+$('export').onclick = exportCsv;
+$('reload').onclick = () => { loadItems().then(() => toast('已刷新')); };
+window.addEventListener('beforeunload', () => { flushDraft(); });
+
+/* ---------------- 启动 ---------------- */
+(async () => {
+  await loadDatasets();
+  await loadItems();
+})();
+</script>
+</body>
+</html>

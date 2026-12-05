@@ -1,0 +1,53 @@
+# 求职者画像（脱敏示例）。真实配置请复制成 profile.yaml 并填自己的，那个文件不入库。
+#
+# 这份文件决定三件事：
+#   1. target_roles  —— 什么样的岗位名算"我的方向"
+#   2. skill_tags    —— 判 JD 时拿它和岗位要求对齐
+#   3. locations     —— 不在这些城市的岗位直接跳过，不进模型
+
+target_roles:
+- name: 示例岗位名称A
+  weight: 0.92
+  keywords:
+  - 关键词1
+  - 关键词2
+- name: 示例岗位名称B
+  weight: 0.82
+  keywords:
+  - 关键词3
+
+skill_tags:
+- 技能标签1
+- 技能标签2
+- 技能标签3
+
+strengths:
+- 一条可验证的优势（带数字最好）
+- 另一条优势
+
+weaknesses:
+- 一条短板，用于生成"我不太符合"的合理说明
+
+locations:
+  # 只投这些城市。BOSS 推荐流常带出外地岗位，非此地一律跳过。
+  only:
+  - 北京
+  - 天津
+
+salary_band:
+  # 用于过滤明显低于预期的岗位；不参与"匹配/不匹配"判定，
+  # 因为对口岗位的薪资常常写得比预期低，按薪资拒会误伤。
+  min: 15
+  unit: K
+
+domain_filter:
+  # 命中这些词的岗位直接跳过（不是方向）
+  exclude:
+  - 外包
+  - 驻场
+  - 劳务派遣
+
+calibration:
+  # 人工标注校准用：判定得分 >= 该值视为匹配
+  fit_threshold: 0.75
+  review_threshold: 0.60

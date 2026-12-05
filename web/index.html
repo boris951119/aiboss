@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>求职台</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #fff; --line: #e6e8ec; --text: #1a1d21; --muted: #6b7280;
+    --teal: #0f766e; --teal-soft: #ecfdf5; --green: #16a34a; --gray: #9ca3af;
+    --red: #dc2626; --orange: #ea580c; --amber: #ca8a04;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 14px/1.65 -apple-system, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  button, input, textarea { font: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: not-allowed; opacity: .5; }
+
+  header {
+    background: var(--panel); border-bottom: 1px solid var(--line);
+    padding: 9px 16px; display: flex; align-items: center; gap: 12px;
+  }
+  .brand { font-weight: 650; font-size: 15px; letter-spacing: .2px; white-space: nowrap; }
+  .brand span { color: var(--teal); }
+  .grow { flex: 1; }
+  .runpill { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+  .runpill i { width: 7px; height: 7px; border-radius: 50%; background: var(--gray); }
+  .runpill.on i { background: var(--green); }
+  .runpill.warn i { background: var(--amber); }
+  .runpill.err i { background: var(--red); }
+
+  main { flex: 1; display: grid; grid-template-columns: 296px 1fr 322px; gap: 1px; background: var(--line); min-height: 0; }
+  section { background: var(--panel); display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
+  .pad { padding: 0 16px; }
+  .sect { padding: 0 16px; margin: 16px 0 10px; font-size: 11px; font-weight: 600;
+          color: var(--muted); letter-spacing: .7px; display: flex; align-items: center; gap: 8px; }
+  .sect .grow { flex: 1; }
+  .hr { height: 1px; background: var(--line); margin: 16px 16px 0 16px; }
+
+  .drop { margin: 14px 16px 0; border: 1px dashed #cfd5dd; border-radius: 10px;
+          padding: 18px 12px; text-align: center; background: #fbfcfd; transition: all .15s; }
+  .drop.hot { border-color: var(--teal); background: var(--teal-soft); }
+  .drop b { display: block; font-size: 13px; font-weight: 600; margin-bottom: 2px; }
+  .drop span { color: var(--muted); font-size: 11.5px; }
+  .resume { margin: 10px 16px 0; border: 1px solid var(--line); border-radius: 10px; padding: 11px 12px; }
+  .resume .fn { font-weight: 600; font-size: 13px; word-break: break-all; }
+  .resume .meta { color: var(--muted); font-size: 11.5px; margin-top: 2px; }
+  .role { margin-bottom: 9px; }
+  .role .top { display: flex; align-items: baseline; gap: 8px; }
+  .role .n { font-size: 13px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .role .p { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .track { height: 3px; border-radius: 2px; background: #eef0f3; margin-top: 4px; }
+  .track i { display: block; height: 100%; border-radius: 2px; background: var(--teal); }
+  .chiprow { display: flex; flex-wrap: wrap; gap: 5px; }
+  .chip { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; background: #f3f5f7; color: #4b5563; }
+  .mem { font-size: 12.5px; color: #3f454d; padding: 3px 0; display: flex; gap: 6px; align-items: flex-start; }
+  .mem .t { flex: 1; min-width: 0; }
+  .mem button { border: 0; background: none; color: #c3c8d0; font-size: 13px; padding: 0 2px; }
+  .mem button:hover { color: var(--red); }
+
+  .mid { display: flex; flex-direction: column; min-height: 0; }
+  .goalbox { margin: 12px 16px 0; border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px; }
+  .goalbox.dirty { border-color: #f0c987; background: #fffdf6; }
+  .goalhead { display: flex; align-items: center; gap: 8px; }
+  .goalhead .t { font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .5px; }
+  .badge { font-size: 10.5px; font-weight: 600; padding: 0 7px; border-radius: 999px;
+           background: #eef2f1; color: var(--teal); white-space: nowrap; }
+  .badge.warn { background: #fef3c7; color: #92400e; }
+  .badge.gray { background: #f3f4f6; color: var(--gray); font-weight: 500; }
+  .goalrow { display: flex; gap: 8px; font-size: 13px; margin-top: 7px; align-items: baseline; }
+  .goalrow .k { color: var(--muted); font-size: 11.5px; width: 46px; flex: 0 0 auto; }
+  .goalrow .v { flex: 1; min-width: 0; }
+  .goalrow .v.nil { color: #b6bcc5; }
+  /* 出处标记：这个值不是你谈的，是配置文件里的出厂默认 */
+  .goalrow .v .fromcfg {
+    margin-left: 4px; padding: 0 4px; border-radius: 3px;
+    font-size: 10.5px; color: #8a919c; background: #f2f4f7;
+    border: 1px solid #e5e8ee; white-space: nowrap;
+  }
+  /* 本轮搜索计划：点开始之前就该看见它打算去 BOSS 怎么搜 */
+  .searchrow { margin-top: 9px; padding-top: 8px; border-top: 1px dashed var(--line);
+               display: flex; gap: 8px; align-items: baseline; font-size: 12px; }
+  .searchrow .k { color: var(--muted); font-size: 11.5px; width: 46px; flex: 0 0 auto; }
+  .searchrow .v { flex: 1; min-width: 0; color: var(--text); }
+  .searchrow .v em { font-style: normal; color: var(--teal); font-weight: 600; }
+  .searchrow .v .dim { color: #9aa1ab; }
+  .btn { border: 1px solid var(--line); background: #fff; color: var(--text);
+         padding: 4px 10px; border-radius: 8px; font-size: 12.5px; white-space: nowrap; }
+  .btn:hover:not(:disabled) { border-color: #cbd5e1; }
+  .btn.primary { background: var(--teal); border-color: var(--teal); color: #fff; font-weight: 600; }
+  .btn.primary:hover:not(:disabled) { background: #0b5f58; }
+  .btn.sm { padding: 2px 8px; font-size: 11.5px; }
+  .btn.ghost { border-color: transparent; color: var(--muted); }
+  .btn.ghost:hover:not(:disabled) { border-color: var(--line); }
+  .gedit { display: grid; gap: 7px; margin-top: 9px; }
+  .gedit label { display: flex; gap: 8px; align-items: center; font-size: 12px; }
+  .gedit label span { color: var(--muted); width: 46px; flex: 0 0 auto; font-size: 11.5px; }
+  .gedit input { flex: 1; border: 1px solid var(--line); border-radius: 7px; padding: 3px 8px;
+                 font-size: 12.5px; min-width: 0; color: var(--text); background: #fff; }
+  .gedit input:focus { outline: 0; border-color: var(--teal); }
+
+  .chat { flex: 1; overflow-y: auto; padding: 14px 16px 6px; min-height: 0; }
+  .msg { display: flex; margin-bottom: 10px; }
+  .msg.u { justify-content: flex-end; }
+  .bubble { max-width: 82%; padding: 8px 12px; border-radius: 12px; font-size: 13px;
+            white-space: pre-wrap; word-break: break-word; line-height: 1.6; }
+  .msg.a .bubble { background: #f4f6f8; border-top-left-radius: 4px; }
+  .msg.u .bubble { background: var(--teal); color: #fff; border-top-right-radius: 4px; }
+  /* 回复下面那句"我理解成什么"。不复用 .note——那个是页面底部的说明区，
+     有 padding，套上来会把对话区撑开。 */
+  .gnote { font-size: 11.5px; color: #8b95a1; margin: -6px 0 12px 2px; line-height: 1.5; }
+  .typing { color: var(--muted); font-size: 12px; padding: 0 0 10px; }
+  .composer { border-top: 1px solid var(--line); padding: 10px 16px 12px; }
+  .composer .row { display: flex; gap: 8px; align-items: flex-end; }
+  #msg { flex: 1; border: 1px solid var(--line); border-radius: 10px; padding: 8px 11px;
+         font-size: 13px; resize: none; max-height: 120px; min-height: 38px; line-height: 1.5;
+         background: #fff; color: var(--text); }
+  #msg:focus { outline: 0; border-color: var(--teal); }
+  .controls { border-top: 1px solid var(--line); padding: 10px 16px 12px; display: flex;
+              align-items: center; gap: 8px; flex-wrap: wrap; }
+  .ctrl-hint { color: var(--muted); font-size: 11.5px; flex: 1; min-width: 0; }
+  /* 停因（额度用满 / 风控）：这两件事看着都像"已跑完"，必须显眼区分 */
+  .ctrl-hint.warn { color: #92400e; }
+  /* 浏览器状态：端口没开时这枚可点，点了直接拉起 */
+  .chip { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px;
+          border: 1px solid var(--line); background: #fff; padding: 3px 9px;
+          font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+  .chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--gray); }
+  .chip.ok { color: var(--teal); border-color: #cbe9e4; background: var(--teal-soft); }
+  .chip.ok::before { background: var(--green); }
+  .chip.off { color: var(--orange); border-color: #f6d9c7; background: #fff7f1; }
+  .chip.off::before { background: var(--orange); }
+  #limit { width: 52px; border: 1px solid var(--line); border-radius: 7px; padding: 3px 6px;
+           font-size: 12.5px; text-align: center; background: #fff; color: var(--text); }
+  .logbox { border-top: 1px solid var(--line); max-height: 116px; overflow-y: auto;
+            padding: 8px 16px 10px; background: #fbfcfd;
+            font: 11px/1.65 ui-monospace, SFMono-Regular, Menlo, monospace; color: #6b7280;
+            white-space: pre-wrap; word-break: break-all; }
+
+  .stat { padding: 14px 16px 6px; display: flex; align-items: baseline; gap: 8px; }
+  .stat b { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  .job { padding: 9px 16px; border-bottom: 1px solid #f2f3f5; cursor: pointer; }
+  .job:hover { background: #fafbfc; }
+  .job .l1 { display: flex; gap: 8px; align-items: baseline; }
+  .job .co { font-weight: 600; font-size: 13px; flex: 1; min-width: 0;
+             overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .job .d { color: var(--gray); font-size: 11px; flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+  .job .ti { color: #4b5563; font-size: 12px; margin-top: 1px;
+             overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .job .mt { color: #a4abb5; font-size: 11px; margin-top: 1px;
+             overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .empty { color: var(--muted); font-size: 12.5px; padding: 28px 16px; text-align: center; }
+  .note { padding: 12px 16px 20px; color: var(--muted); font-size: 11.5px; line-height: 1.7; }
+  .note b { color: #4b5563; font-weight: 600; }
+  .toast { position: fixed; left: 50%; bottom: 26px; transform: translate(-50%, 14px);
+           background: #1f2429; color: #fff; padding: 7px 15px; border-radius: 8px;
+           font-size: 12.5px; opacity: 0; transition: all .18s; pointer-events: none; z-index: 9; }
+  .toast.on { opacity: 1; transform: translate(-50%, 0); }
+
+  /* 模型配置弹层：投递前的前置条件，必须能在一屏内填完并看到通不通 */
+  .modal { position: fixed; inset: 0; background: rgba(17,20,24,.34); z-index: 20;
+           display: flex; align-items: center; justify-content: center; padding: 20px; }
+  .modal[hidden] { display: none; }
+  .sheet { background: var(--panel); border-radius: 12px; width: min(480px, 100%);
+           max-height: 88vh; display: flex; flex-direction: column;
+           box-shadow: 0 18px 48px rgba(16,24,40,.18); }
+  .mhead { padding: 13px 16px; border-bottom: 1px solid var(--line); display: flex;
+           align-items: center; gap: 8px; font-weight: 650; font-size: 14px; }
+  .mhead .grow { flex: 1; }
+  .mbody { padding: 14px 16px; overflow-y: auto; display: grid; gap: 11px; }
+  .mbody .lead { font-size: 12px; color: var(--muted); line-height: 1.7; }
+  .mbody label { display: block; font-size: 12px; color: var(--muted); }
+  .mbody label > span { display: block; margin-bottom: 4px; }
+  .mbody input, .mbody select { width: 100%; border: 1px solid var(--line); border-radius: 8px;
+           padding: 6px 9px; font-size: 12.5px; color: var(--text); background: #fff; }
+  .mbody input:focus, .mbody select:focus { outline: 0; border-color: var(--teal); }
+  .mgrp { display: grid; gap: 9px; padding: 10px 11px; border: 1px solid var(--line);
+          border-radius: 9px; background: #fbfcfd; }
+  .mgrp[hidden] { display: none; }
+  .mfoot { padding: 11px 16px; border-top: 1px solid var(--line); display: flex; gap: 8px;
+           justify-content: flex-end; align-items: center; }
+  .mfoot .grow { flex: 1; }
+  .testline { font-size: 12px; padding: 3px 0; display: flex; gap: 6px; align-items: baseline; }  .testline .ok { color: var(--green); font-weight: 600; }
+  .testline .no { color: var(--red); font-weight: 600; }
+  .testline .why { color: var(--muted); font-size: 11.5px; word-break: break-all; }
+  .minote { font-size: 11.5px; line-height: 1.7; color: #92400e; background: #fffbeb;
+            border: 1px solid #fde68a; border-radius: 8px; padding: 8px 10px; }
+
+  /* 回复干跑面板：一条会话一个卡片。四态用左侧色条区分，
+     不靠颜色区分动作——色盲和色差都会误读，文字标记必须有。 */
+  .rsheet { width: min(660px, 100%); }
+  .rrow { border: 1px solid var(--line); border-left: 3px solid var(--line);
+          border-radius: 9px; padding: 9px 11px; background: #fff; display: grid; gap: 5px; }
+  .rrow[data-v="answer"] { border-left-color: var(--green); }
+  .rrow[data-v="refuse"] { border-left-color: #d1d5db; }
+  .rrow[data-v="defer"]  { border-left-color: #f59e0b; }
+  .rrow[data-v="skip"]   { border-left-color: #cbd5e1; }
+  .rrow .rtop { display: flex; gap: 7px; align-items: baseline; font-size: 12px; }
+  .rrow .vtag { font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 4px;
+                letter-spacing: 0; white-space: nowrap; }
+  .rrow[data-v="answer"] .vtag { color: #047857; background: #ecfdf5; }
+  .rrow[data-v="refuse"] .vtag { color: #4b5563; background: #f3f4f6; }
+  .rrow[data-v="defer"]  .vtag { color: #92400e; background: #fffbeb; }
+  .rrow[data-v="skip"]   .vtag { color: #64748b; background: #f8fafc; }
+  .rrow .who { font-weight: 600; }
+  .rrow .when { color: var(--muted); font-size: 11px; margin-left: auto; }
+  .rrow .q { font-size: 12px; color: #374151; line-height: 1.65;
+             background: #f8fafc; border-radius: 6px; padding: 6px 8px; }
+  .rrow .a { font-size: 12px; color: var(--text); line-height: 1.65; }
+  .rrow .a b { color: var(--teal); font-weight: 600; }
+  .rrow .w { font-size: 11.5px; color: var(--muted); line-height: 1.6; }
+  .rrow .tags { font-size: 10.5px; color: #94a3b8; letter-spacing: 0; }
+  .rfoot { display: flex; gap: 8px; align-items: center; }
+  .rfoot .grow { flex: 1; font-size: 11.5px; color: var(--muted); }
+  @media (max-width: 1080px) {
+    main { grid-template-columns: 1fr; overflow-y: auto; }
+    section { min-height: 320px; }
+    body { overflow: auto; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">BOSS <span>求职台</span></div>
+  <div class="runpill" id="pill"><i></i><span>未开始</span></div>
+  <div class="grow"></div>
+  <button class="chip" id="llmChip" title="模型 API 是否配好">模型检测中…</button>
+  <button class="btn ghost sm" id="settings">设置</button>
+  <button class="btn ghost sm" id="resetChat">重开对话</button>
+</header>
+
+<main>
+  <section>
+    <div class="sect">简历</div>
+    <div class="drop" id="drop">
+      <b>拖入简历</b>
+      <span>或点这里选择 · PDF / DOCX / MD</span>
+    </div>
+    <input type="file" id="file" accept=".pdf,.docx,.md,.txt" hidden>
+    <div id="resumeBox"></div>
+
+    <div class="sect">AI 识别适合的岗位</div>
+    <div class="pad" id="roles"></div>
+
+    <div class="hr"></div>
+    <div class="sect">长期记忆 <span class="grow"></span>
+      <span style="font-weight:400;letter-spacing:0;color:#b6bcc5">可删</span>
+    </div>
+    <div class="pad" id="memory"></div>
+    <div style="height:18px"></div>
+  </section>
+
+  <section class="mid">
+    <div class="goalbox" id="goalbox"></div>
+    <div class="chat" id="chat"></div>
+    <div class="composer">
+      <div class="row">
+        <textarea id="msg" rows="1" placeholder="说你想投什么，比如「想做 AI 产品，不碰增长」"></textarea>
+        <button class="btn primary" id="send">发送</button>
+      </div>
+    </div>
+    <div class="controls">
+      <button class="btn primary" id="start">开始投递</button>
+      <button class="btn" id="pause">暂停</button>
+      <button class="btn" id="replies" title="读 HR 的回复，判断该怎么回（只看不发）">看回复</button>
+      <input id="limit" type="number" min="1" max="50" value="10" title="本轮最多投几个">      <button class="chip" id="browserChip" title="BOSS 页面是否已连上">检测中…</button>
+      <div class="ctrl-hint" id="runhint"></div>
+    </div>
+    <div class="logbox" id="log" hidden></div>
+  </section>
+
+  <section>
+    <div class="stat">
+      <b id="appliedCount">0</b><span>个岗位已投</span>
+      <div class="grow"></div>
+      <span id="todayCount"></span>
+    </div>
+    <div id="jobs"></div>
+    <div class="note" id="dedupeNote"></div>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<div class="modal" id="replyModal" hidden>
+  <div class="sheet rsheet">
+    <div class="mhead">回复怎么回（只看不发）
+      <span class="grow"></span>
+      <button class="btn ghost sm" id="replyClose">关闭</button>
+    </div>
+    <div class="mbody" id="replyBody"></div>
+    <div class="mfoot">
+      <div class="grow" id="replyFoot"></div>
+      <select id="replyLimit" style="width:auto">
+        <option value="3">看 3 条</option>
+        <option value="5" selected>看 5 条</option>
+        <option value="10">看 10 条</option>
+      </select>
+      <button class="btn" id="replyScan">重新读一遍</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="cfgModal" hidden>
+  <div class="sheet">
+    <div class="mhead">模型 API 设置<button class="btn ghost sm" id="cfgClose" style="margin-left:auto">关闭</button></div>
+    <div class="mbody">
+      <div class="lead">判断一个岗位该不该投，靠的是模型读 JD、比标签。这一步没配好，
+        聊天不会有回复，「开始投递」也会报错。填完点「保存并测试」，两项都打勾就可以关了。
+        本地模型第一次调用要把权重读进内存，等一两分钟是正常的。</div>
+
+      <label><span>模型来源</span>
+        <select id="cfg_provider">
+          <option value="local">本地 Ollama · 数据不出本机</option>
+          <option value="cloud">云端 API · OpenAI 兼容接口</option>
+        </select>
+      </label>
+
+      <div class="mgrp" id="grp_local">
+        <label><span>本地接口地址</span>
+          <input id="cfg_local_url" placeholder="http://127.0.0.1:11434/v1"></label>
+        <label><span>模型名</span>
+          <input id="cfg_local_model" placeholder="qwen3:14b"></label>
+      </div>
+
+      <div class="mgrp" id="grp_cloud" hidden>
+        <label><span>云端接口地址</span>
+          <input id="cfg_cloud_url" placeholder="https://api.deepseek.com/v1"></label>
+        <label><span>模型名</span>
+          <input id="cfg_cloud_model" placeholder="deepseek-chat"></label>
+        <label><span>API 密钥</span>
+          <input id="cfg_cloud_key" type="password" autocomplete="off"
+                 placeholder="sk-…（留空表示不修改）"></label>
+      </div>
+
+      <div class="mgrp">
+        <label><span>向量模型地址</span>
+          <input id="cfg_emb_url" placeholder="http://127.0.0.1:11434/v1"></label>
+        <label><span>向量模型名</span>
+          <input id="cfg_emb_model" placeholder="bge-m3"></label>
+      </div>
+
+      <div class="minote">向量模型建议本地跑 bge-m3：它对中文 JD 的相似度判断比云端通用 embedding 稳，
+        而且不额外花钱。这一项必须配通——不通的话每条岗位都会被保守跳过，看着在跑但一个也投不出去。</div>
+
+      <div id="cfg_test"></div>
+    </div>
+    <div class="mfoot">
+      <div class="grow"></div>
+      <button class="btn" id="cfgSave">仅保存</button>
+      <button class="btn primary" id="cfgTest">保存并测试</button>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

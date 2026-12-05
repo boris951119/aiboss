@@ -1,0 +1,61 @@
+# 策略：阈值、话术、外包关键词
+
+thresholds:
+  apply: 0.75
+  review: 0.60
+
+greetings:
+  # 第一句话不由本工具生成：点「立即沟通」发出去的是 BOSS 平台的默认问候语，
+  # 改它要去 BOSS「我的 → 设置 → 打招呼语」。这里留着只是记录口径，
+  # 代码不读（按 JD 生成话术是后续版本的事，别在这里写 custom 假装生效）。
+  mode: "boss_default"     # boss_default = 用平台设置里那条
+  custom: []
+
+outsource_keywords: ["外包", "驻场", "劳务派遣", "第三方外包"]
+
+rate_limit:
+  # 同样不由代码执行：每日上限由 BOSS 平台自己管，到点会弹提示，
+  # 程序认出来就收工（见 cdp_run.LIMIT_MARKERS）。真正生效的节奏控制
+  # 只有下面 anti_detect 的 5-10 秒随机停顿。
+  daily_greetings: 80       # 仅作参考，平台实际额度以 BOSS 提示为准
+  min_interval_sec: 45
+  max_interval_sec: 150
+
+dedupe:
+  # 岗位级永久去重（同 jobid / 同公司+同岗位名）不在这里配，那是硬规则，
+  # 写在 src/dedupe.py 的 Index 里，不受配置影响。
+  #
+  # 这里只管**公司级 72 小时窗口**。2026-12-05 用户拍板：「岗位不同、匹配度高
+  # 就不限制」，所以默认放开。回测 111 条真实记录：真投 24 条覆盖 24 家公司，
+  # 同公司重复 0 组——放宽多拦 0 条，代价为零。
+  #
+  # 想收紧就把 company_72h_max 改成 1（= 同公司 72 小时只投一条），不用改代码。
+  # **默认必须是 null**，不许在代码里偷偷设成 1。
+  company_72h_max: null
+  dense_n: 3                # 同公司 72h 内累计到几条就记账（dense），只记不拦
+
+reply:
+  # 对方明确拒绝我之后要不要追问"哪方面不合适"。
+  #
+  # 2026-12-05 13:50 用户口径：匹配度高才问（当时算出 11 条可问）。
+  # 2026-12-05 13:48 用户改口：**不发，现在没有发的必要**；并授权后续发送
+  # 由智能体自行决定、不必逐条请示。
+  #
+  # 所以这里默认 false = 被拒一律不回。判出来的匹配度仍然记账
+  # （`fit_after_reject`），想恢复只改这一个开关，不用改代码。
+  ask_on_reject: false
+
+# 反爬：拟人化节奏（对标 OpenHR≥5s / 牛人快跑 / boss-zhipin-mcp）
+# 核心：每步 5-10 秒随机 + 点击与轻微滑动交替 + 禁止连续点击
+anti_detect:
+  step_min_sec: 5       # 每步间隔下限（用户要求 5-10s）
+  step_max_sec: 10      # 每步间隔上限
+  scroll_min_px: 300    # 详情区滚动量范围
+  scroll_max_px: 600
+  micro_scroll_px: 200  # 点击间轻微滑动幅度（±200px）
+  pause_min_sec: 0.5    # 微动作后短停顿
+  pause_max_sec: 2.0
+  long_pause_probability: 0.15   # 15% 概率长停顿
+  long_pause_min_sec: 8
+  long_pause_max_sec: 20
+  max_round_actions: 5   # 单轮最大操作数（小批量试跑，防封）

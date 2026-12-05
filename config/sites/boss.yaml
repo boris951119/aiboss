@@ -1,0 +1,46 @@
+# BOSS 站点选择器与流程配置
+
+site: "boss"
+base_url: "https://www.zhipin.com"
+search_path: "/web/geek/job"
+
+selectors:
+  # 真实 DOM 校准（2026-12-03 实测）
+  # 两个独立滚动容器
+  job_list_container: ".job-list-box"
+  job_card: "li.job-card-box"          # 实测：岗位卡片是 li.job-card-box
+  detail_container: ".job-detail-box"
+
+  # 详情区（实测 2026-12-03）
+  detail_container: ".job-detail-container"
+  job_title: ".job-name"               # 卡片与详情共用 .job-name（旧的 .job-title 是容器 div）
+  company: ".boss-name"                # 卡片里的公司简称（旧的 .company-name 已不存在）
+  salary: ".job-salary"                # 注意：数字是私用区字符，须经 src.textfix.decode_pua
+  jd_text: ".job-detail-body"          # 实测：JD正文容器
+
+  # 详情区专用（限定作用域，否则会取到列表第一张卡）
+  detail_title: ".job-detail-container .job-name"
+  detail_salary: ".job-detail-container .job-salary"
+  detail_company: ".job-detail-container .boss-name"
+  hr_active: ".boss-active-time"
+  greet_button: "a.op-btn.op-btn-chat"  # 实测：立即沟通按钮
+  message_input: ".input-chat"
+
+  # 预设目标岗位（顶部"推荐 | 全栈工程师 AI产品经理..."）
+  expect_list: ".expect-list"
+  expect_item: "a.expect-item"
+  add_expect_btn: ".add-expect-btn"
+
+filter_map:
+  location: "城市"
+  job_type: "求职类型"
+  salary_min: "薪资待遇"
+  experience: "工作经验"
+  education: "学历要求"
+  industry: "公司行业"
+  company_size: "公司规模"
+
+rate_limit:
+  daily_greetings: 80
+  min_interval_sec: 45
+  max_interval_sec: 150
