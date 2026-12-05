@@ -87,12 +87,13 @@ STOP_FILE = ROOT / "data" / "ui" / "stop_reason.json"
 UNREAD_FILE = ROOT / "data" / "ui" / "unread.json"
 
 
-def _write_unread(n: int | None) -> None:
-    """把开跑时的未读读数交给页面。`None` = 没读到，跟 `0` 是两件事。"""
+def _write_unread(n: int | None, where: str = "", kind: str = "") -> None:
+    """把最近的未读读数交给页面。`None` = 没读到，跟 `0` 是两件事。"""
     try:
         UNREAD_FILE.parent.mkdir(parents=True, exist_ok=True)
         UNREAD_FILE.write_text(json.dumps(
-            {"count": n, "at": datetime.now().isoformat(timespec="seconds")},
+            {"count": n, "at": datetime.now().isoformat(timespec="seconds"),
+             "where": where, "kind": kind},
             ensure_ascii=False), encoding="utf-8")
     except OSError:
         pass
@@ -555,6 +556,50 @@ class CdpRunner:
         self.exposed: dict[str, dict] = {}   # 曝光去重表：key → 卡片
 
     # ---------------------------------------------------------- 去重
+    def _unread_cfg(self) -> dict:
+        """看多勤、要不要因为未读而停。配置在 strategy.yaml 的 reply 段。"""
+        cfg = config_loader.strategy().get("reply", {}) or {}
+        try:
+            every = max(1, int(cfg.get("unread_every", 5)))
+        except (TypeError, ValueError):
+            every = 5
+        return {"every": every, "pause": bool(cfg.get("pause_apply_on_unread", False))}
+
+    async def observe_unread(self, where: str) -> dict | None:
+        """看一眼「消息」那一项的角标：有没有提示 / 红点 / 数字。
+
+        用户口径（2026-12-05）：「每一次投递任务的时候都得观察消息两个字的地方
+        有没有出现提示或者红色标题等」。所以不是只在开跑前看一次，而是
+        开跑前、每投 N 条、收工各看一拍，逐条落 `data/ui/unread_trace.jsonl`。
+
+        三条纪律：
+        · **只读，不点会话**（SPEC 10.2）——点开会不可逆地清空未读；
+        · 读不到 = None，**不当 0**，也不因此拦流程；
+        · 默认只提示不擅自停：要不要停由 `reply.pause_apply_on_unread` 决定。
+        """
+        try:
+            from agents.reply import unread as _unread
+            st = await _unread.read_state_with(self.cdp)
+        except Exception as e:  # noqa: BLE001
+            logger.info("未读角标读不到（%s），这一拍跳过", type(e).__name__)
+            return None
+
+        _unread.record(st, where)
+        _write_unread(st.get("count"), where, st.get("kind", ""))
+
+        cur, prev = st.get("count"), self.unread
+        if st.get("kind") == "dot-only":
+            logger.warning("「消息」只有红点、读不到条数，按 1 条算（%s）", where)
+        if cur and (prev is None or cur > prev):
+            d = _unread.alert(prev, cur, where)
+            pause = self._unread_cfg()["pause"]
+            logger.warning("%s%s", d["msg"],
+                           "；按配置先回消息，投完这一条就停" if pause else "；本轮继续")
+            if pause:
+                self.paused = True
+        self.unread = cur
+        return st
+
     def _should_pause(self) -> bool:
         """消费一次暂停信号。只能在安全点调用。
 
@@ -562,6 +607,8 @@ class CdpRunner:
         但还没落盘"的中间态停——那种情况这条既投出去了又没记账，下一轮还会
         再投一次，用户看到的就是"同一个人给我发了两次招呼"。
         """
+        if self.paused:
+            return True
         if self.pause_file and self.pause_file.exists():
             self.paused = True
             logger.info("收到暂停信号，已落盘 %d 条，本轮在此停下", len(self.results))
@@ -1088,20 +1135,18 @@ class CdpRunner:
         # 未读门（SPEC 10.1）：开跑前读一次角标，**只读不点**。
         # 硬约束见 SPEC 10.2——点开会话会不可逆地清空未读，所以这里绝不点。
         # 有未读只提示、不阻断：这一刀还不发消息（S3 才发），拦着没意义。
-        try:
-            from agents.reply import unread as _unread
-            self.unread = await _unread.read_with(self.cdp)
-            _write_unread(self.unread)
-            if self.unread:
-                logger.warning("有 %d 个未读会话，建议先回复再投（不影响本轮继续）",
-                               self.unread)
-            else:
-                logger.info("未读 0，可以放心投")
-        except Exception as e:  # noqa: BLE001
-            # 闸门坏了不该让整条流程崩。但要把"没读到"记下来，不能当 0。
+        # 2026-12-05 用户追加：每一次投递任务都得观察「消息」有没有冒提示，
+        # 所以这里只是第一拍，后面每投 N 条还会看（见 _run_list）。
+        st = await self.observe_unread("开跑前")
+        if st is None:
             self.unread = None
             _write_unread(None)
-            logger.info("未读角标读不到（%s），这道门本轮跳过", type(e).__name__)
+            logger.info("未读角标读不到，这道门本轮跳过")
+        elif self.unread:
+            logger.warning("有 %d 个未读会话，建议先回复再投（不影响本轮继续）",
+                           self.unread)
+        else:
+            logger.info("未读 0，可以放心投")
 
         plan = searchplan.plan()
         cities = [c for c in (plan.get("cities") or []) if c] or [""]
@@ -1134,6 +1179,8 @@ class CdpRunner:
                 logger.warning("今日额度已满，不再搜下一个城市")
                 break
 
+        # 收工再拍一次：投递途中冒出的未读，至少要在这里留下一笔。
+        await self.observe_unread("本轮收工")
         return self.results
 
     async def _run_list(self, budget: int, total: int) -> None:
@@ -1318,6 +1365,12 @@ class CdpRunner:
                             len(self.results), total, verdict["decision"],
                             jd["title"][:20], jd["salary"], len(jd["body"]))
                 logger.log_event("cdp_applied", rec)
+
+                # 「消息」观测（用户 2026-12-05）：每投 N 条看一眼「消息」那一项
+                # 有没有冒提示/红点。只读角标、不点会话；投递本身已有 5-10 秒间隔，
+                # 这一拍只多一次 eval，不额外拉长节奏。
+                if acted % self._unread_cfg()["every"] == 0:
+                    await self.observe_unread(f"投递第{len(self.results)}条后")
 
                 # 暂停只在这里生效：记录已经落盘，停在下一张卡之前。
                 if self._should_pause():

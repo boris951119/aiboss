@@ -147,117 +147,132 @@ async def _judge_by_jd(hr: str, company: str, pos: dict, cache: dict) -> dict:
             "tried": True}
 
 
-async def _run(limit: int = 0, use_jd: bool = True) -> dict:
+async def _draft_one(r, s: dict, idx: dict, cache: dict, use_jd: bool) -> dict:
+    """给一个已点开的会话出草稿。拆出来是为了让「看新回复」只跑新增的那几条。"""
     from .decide import decide
 
-    idx = _fit_index()
-    cache = _jd_cache()
+    msgs = await r.open(s)
+    side = first_side(msgs)
+    flow = {"self": "A", "hr": "B"}.get(side, "?")
+    pos = parse_position(await r.cdp.eval(JS_POSITION))
+    last = (msgs[-1].get("text") or "").strip() if msgs else ""
+    last_side = msgs[-1].get("side", "") if msgs else ""
+
+    # B 流才需要判匹配；A 流的岗位已经过 apply 门槛
+    fv = idx.get((s["hr"], s["company"])) or {}
+    if flow == "B" and not fv:
+        fv = fitmod.judge(pos["title"], pos["salary"], pos["city"])
+    title_fv = dict(fv)
+
+    # 第二层：JD 正文复核
+    jd = {"tried": False}
+    if use_jd and _need_jd(flow, fv):
+        jd = await _judge_by_jd(s["hr"], s["company"], pos, cache)
+        if jd.get("trusted"):
+            fv = {"fit": jd["fit"], "by": "model",
+                  "why": f"{jd.get('why', '')}（JD）"}
+
+    route = _route(flow, fv)
+    flipped = title_fv.get("fit") != fv.get("fit")
+
+    rec = {
+        "time": datetime.now().isoformat(timespec="seconds"),
+        "hr": s["hr"], "company": s["company"], "session_time": s["time"],
+        "first_side": side, "flow": flow, "route": route,
+        "job": pos, "n_msgs": len(msgs), "last": last[:120],
+        "last_side": last_side,
+        "fit": fv.get("fit", ""), "fit_by": fv.get("by", ""),
+        "fit_title": title_fv.get("fit", ""),
+        "fit_title_by": title_fv.get("by", ""),
+        "fit_why": fv.get("why", ""),
+        "jd_tried": bool(jd.get("tried")), "jd_chars": jd.get("chars", 0),
+        "jd_jobid": jd.get("jobid", ""), "jd_quote": jd.get("quote", ""),
+        "jd_miss": jd.get("miss", ""), "flipped": flipped,
+        "action": "", "draft": "", "why": "", "kind": "", "checks": [],
+        "sent": False,      # 这一刀永不为 true
+    }
+
+    if flow == "?":
+        rec["action"] = "defer"
+        rec["why"] = "会话读不出内容（0 条消息或无首条方向）"
+    elif last_side == "self":
+        # 最后一条是我发的 → 没什么可接的。
+        # 之前漏了这条，把「已读 您好，可以看看我的简历」当成对方在要简历，
+        # 差点替我回一句"好的稍后发您"——那是我在自问自答。
+        rec["action"] = "skip"
+        rec["why"] = "最后一条是我发的，等对方回；再发一句就是自说自话"
+        rec["checks"] = ["skip:my-last"]
+    elif route == "B-unfit":
+        rec["action"] = "close_unfit"
+        rec["draft"] = UNFIT_LINE
+        rec["why"] = fv.get("why") or "岗位方向不匹配"
+        rec["checks"] = ["template:unfit"]
+    elif route == "B-unsure":
+        # SPEC 12.3：unsure 一律 defer，**不进模型对话**。
+        # 之前这里漏了这个分支，让「工业互联网项目经理」走到 decide
+        # 出了句 answer 草稿——那就是"自己猜"，契约明令禁止。
+        rec["action"] = "defer"
+        rec["why"] = f"岗位匹配度判不出来（{fv.get('why') or '信息不足'}），转你定"
+        rec["checks"] = ["fit:unsure"]
+    elif not last:
+        rec["action"] = "defer"
+        rec["why"] = "读不到最后一条消息"
+    else:
+        d = decide(last, thread=msgs[:-1], job=pos)
+        rec["action"] = d.get("verdict", "defer")
+        rec["draft"] = d.get("draft", "")
+        rec["why"] = d.get("why", "")
+        rec["checks"] = d.get("checks", [])
+        rec["kind"] = d.get("kind", "")
+        # 要简历：附件只能本人点，但文字回复不该空着。
+        # 命中方式是 `policy:索要简历` 这条规则——不在 kind 上，
+        # 因为规则门比分类门先跑（kind 此时是空的）。
+        apply_resume_rule(rec, last)
+        # 被拒之后默认不回；只有岗位本身匹配才问一句差在哪（SPEC 12.8）。
+        refusal.handle(rec, thread=msgs[:-1])
+    return rec
+
+
+async def draft_sessions(r, sessions: list[dict], use_jd: bool = True,
+                         tag: str = "", idx: dict | None = None,
+                         cache: dict | None = None) -> dict:
+    """给一批会话出草稿并落盘。
+
+    连接由调用方建好并保证还活着——因为「看新回复」是先滚列表挑出几条，
+    再只点这几条，不能为了出草稿把整个列表重开一遍（那会清掉别人的未读）。
+    """
+    idx = _fit_index() if idx is None else idx
+    cache = _jd_cache() if cache is None else cache
+
+    rows = [await _draft_one(r, s, idx, cache, use_jd) for s in sessions]
+
+    from collections import Counter
+    c = Counter(x["route"] for x in rows)
+    a = Counter(x["action"] for x in rows)
+    flips = [x for x in rows if x["flipped"]]
+    res = {"at": datetime.now().isoformat(timespec="seconds"),
+           "total": len(rows), "by_route": dict(c), "by_action": dict(a),
+           "jd_tried": sum(1 for x in rows if x["jd_tried"]),
+           "jd_got": sum(1 for x in rows if x["jd_chars"]),
+           "flips": len(flips), "sent": 0, "rows": rows}
+
+    DRAFT_DIR.mkdir(parents=True, exist_ok=True)
+    prefix = tag or "dry"
+    out = DRAFT_DIR / f"{prefix}_{datetime.now():%Y%m%d_%H%M%S}.jsonl"
+    out.write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in rows),
+                   encoding="utf-8")
+    res["file"] = str(out.relative_to(ROOT))
+    return res
+
+
+async def _run(limit: int = 0, use_jd: bool = True) -> dict:
     r = await ChatReader.attach()
     try:
         ss = await r.all_sessions()
         pend = replied(ss)
         if limit:
             pend = pend[:limit]
-
-        rows = []
-        for s in pend:
-            msgs = await r.open(s)
-            side = first_side(msgs)
-            flow = {"self": "A", "hr": "B"}.get(side, "?")
-            pos = parse_position(await r.cdp.eval(JS_POSITION))
-            last = (msgs[-1].get("text") or "").strip() if msgs else ""
-            last_side = msgs[-1].get("side", "") if msgs else ""
-
-            # B 流才需要判匹配；A 流的岗位已经过 apply 门槛
-            fv = idx.get((s["hr"], s["company"])) or {}
-            if flow == "B" and not fv:
-                fv = fitmod.judge(pos["title"], pos["salary"], pos["city"])
-            title_fv = dict(fv)
-
-            # 第二层：JD 正文复核
-            jd = {"tried": False}
-            if use_jd and _need_jd(flow, fv):
-                jd = await _judge_by_jd(s["hr"], s["company"], pos, cache)
-                if jd.get("trusted"):
-                    fv = {"fit": jd["fit"], "by": "model",
-                          "why": f"{jd.get('why', '')}（JD）"}
-
-            route = _route(flow, fv)
-            flipped = title_fv.get("fit") != fv.get("fit")
-
-            rec = {
-                "time": datetime.now().isoformat(timespec="seconds"),
-                "hr": s["hr"], "company": s["company"], "session_time": s["time"],
-                "first_side": side, "flow": flow, "route": route,
-                "job": pos, "n_msgs": len(msgs), "last": last[:120],
-                "last_side": last_side,
-                "fit": fv.get("fit", ""), "fit_by": fv.get("by", ""),
-                "fit_title": title_fv.get("fit", ""),
-                "fit_title_by": title_fv.get("by", ""),
-                "fit_why": fv.get("why", ""),
-                "jd_tried": bool(jd.get("tried")), "jd_chars": jd.get("chars", 0),
-                "jd_jobid": jd.get("jobid", ""), "jd_quote": jd.get("quote", ""),
-                "jd_miss": jd.get("miss", ""), "flipped": flipped,
-                "action": "", "draft": "", "why": "", "kind": "", "checks": [],
-                "sent": False,      # 这一刀永不为 true
-            }
-
-            if flow == "?":
-                rec["action"] = "defer"
-                rec["why"] = "会话读不出内容（0 条消息或无首条方向）"
-            elif last_side == "self":
-                # 最后一条是我发的 → 没什么可接的。
-                # 之前漏了这条，把「已读 您好，可以看看我的简历」当成对方在要简历，
-                # 差点替我回一句"好的稍后发您"——那是我在自问自答。
-                rec["action"] = "skip"
-                rec["why"] = "最后一条是我发的，等对方回；再发一句就是自说自话"
-                rec["checks"] = ["skip:my-last"]
-            elif route == "B-unfit":
-                rec["action"] = "close_unfit"
-                rec["draft"] = UNFIT_LINE
-                rec["why"] = fv.get("why") or "岗位方向不匹配"
-                rec["checks"] = ["template:unfit"]
-            elif route == "B-unsure":
-                # SPEC 12.3：unsure 一律 defer，**不进模型对话**。
-                # 之前这里漏了这个分支，让「工业互联网项目经理」走到 decide
-                # 出了句 answer 草稿——那就是"自己猜"，契约明令禁止。
-                rec["action"] = "defer"
-                rec["why"] = f"岗位匹配度判不出来（{fv.get('why') or '信息不足'}），转你定"
-                rec["checks"] = ["fit:unsure"]
-            elif not last:
-                rec["action"] = "defer"
-                rec["why"] = "读不到最后一条消息"
-            else:
-                d = decide(last, thread=msgs[:-1], job=pos)
-                rec["action"] = d.get("verdict", "defer")
-                rec["draft"] = d.get("draft", "")
-                rec["why"] = d.get("why", "")
-                rec["checks"] = d.get("checks", [])
-                rec["kind"] = d.get("kind", "")
-                # 要简历：附件只能本人点，但文字回复不该空着。
-                # 命中方式是 `policy:索要简历` 这条规则——不在 kind 上，
-                # 因为规则门比分类门先跑（kind 此时是空的）。
-                apply_resume_rule(rec, last)
-                # 被拒之后默认不回；只有岗位本身匹配才问一句差在哪（SPEC 12.8）。
-                refusal.handle(rec, thread=msgs[:-1])
-            rows.append(rec)
-
-        from collections import Counter
-        c = Counter(x["route"] for x in rows)
-        a = Counter(x["action"] for x in rows)
-        flips = [x for x in rows if x["flipped"]]
-        res = {"at": datetime.now().isoformat(timespec="seconds"),
-               "total": len(rows), "by_route": dict(c), "by_action": dict(a),
-               "jd_tried": sum(1 for x in rows if x["jd_tried"]),
-               "jd_got": sum(1 for x in rows if x["jd_chars"]),
-               "flips": len(flips), "sent": 0, "rows": rows}
-
-        DRAFT_DIR.mkdir(parents=True, exist_ok=True)
-        out = DRAFT_DIR / f"dry_{datetime.now():%Y%m%d_%H%M%S}.jsonl"
-        out.write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in rows),
-                       encoding="utf-8")
-        res["file"] = str(out.relative_to(ROOT))
-        return res
+        return await draft_sessions(r, pend, use_jd)
     finally:
         await r.close()
 

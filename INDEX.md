@@ -764,3 +764,23 @@ JD 写的是「面向零售场景的 AI agent 产品打磨、分析用户反馈�
 退出码 2 且不连浏览器；检查模式零写入（`sent.json` 不存在）。
 
 **未验**：真发链路（输入→解禁→点击→读回）一次都没跑。第一次真发只发 1 条。
+
+### 10.19 定时看新回复：只动该动的那几条未读（2026-12-05 14:35）
+
+| 文件 | 改了什么 |
+|---|---|
+| `agents/reply/watch.py`（新） | 定时看新回复：角标 → 顶部两屏 → 指纹比对 → 只开变了的几条 → 出草稿。首拍只建基线 |
+| `agents/reply/unread.py` | 角标限定在「消息」项内；按**可见性**判 0（`display:none` 藏着的 0 不算）；**红点算 1**（旧实现读空串→0，真 bug）；新增 `parse_state/read_state_with/record/alert` |
+| `agents/reply/draft.py` | 抽出 `_draft_one` 与 `draft_sessions`，让"只给这几条出草稿"成为可能，不必重开全量 |
+| `cdp_run.py` | `observe_unread()`：开跑前 / 每投 5 条 / 收工各看一次「消息」；落 `data/ui/unread_trace.jsonl`、`unread_alert.json`；`_should_pause` 认 `self.paused` |
+| `config/strategy.yaml` | `reply.unread_every: 5`、`reply.pause_apply_on_unread: false` |
+| `agents/reply/review_page.py` | `build(..., out=)`，每拍写自己的核对页，不冲掉全量那页 |
+| `tests/test_watch.py`（新） | 20 条断言：纯函数、红点、基线不开、只开变了的、源码无发送 |
+| `.github/workflows/ci.yml` | 测试列表加 `test_watch.py` 与 `watch --selftest` |
+
+**实测数字**：首拍基线 40 条 / `opened=0`；无变化拍 `opened=0`；篡改一条指纹后
+列出 40 → 挑出 1 → 开 1（`skip`）；四拍不重复开。`--selftest` 8/8，
+`test_watch.py` 20/20。
+
+**这条规矩为什么值钱**：干跑会点开 61 个会话、把它们全标已读；「看新回复」如果
+照搬全量，每小时就把用户未读清一遍。现在它只消耗"真的要回的那几条"。

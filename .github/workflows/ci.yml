@@ -42,12 +42,15 @@ jobs:
                    tests/test_funnel.py \
                    tests/test_timeframe.py \
                    tests/test_dedupe_window.py \
-                   tests/test_send_guard.py; do
+                   tests/test_send_guard.py \
+                   tests/test_watch.py; do
             echo "=== $f ==="
             python "$f"
           done
       - name: 发送闸门自测
         run: python -m agents.reply.send --selftest
+      - name: 看新回复自测
+        run: python -m agents.reply.watch --selftest
 
   privacy:
     name: 隐私与密钥守门

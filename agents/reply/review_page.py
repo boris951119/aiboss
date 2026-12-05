@@ -83,7 +83,12 @@ def _card(i: int, r: dict) -> str:
 </article>"""
 
 
-def build(path: Path | None = None) -> dict:
+def build(path: Path | None = None, out: Path | None = None) -> dict:
+    """把一批草稿导成一页可核的 HTML。
+
+    `out` 不传就写默认位置（全量干跑用）；「看新回复」每拍传自己的路径，
+    免得把上一批的核对页冲掉。
+    """
     src = path or latest()
     if not src:
         return {"ok": False, "error": "没有 dry_*.jsonl，先跑 agents.reply.draft"}
@@ -203,9 +208,10 @@ document.addEventListener('keydown',e=>{{if(e.key==='s'&&e.metaKey){{
   a.download='draft_review.csv';a.click();
 }}}});
 </script></html>"""
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(page, encoding="utf-8")
-    return {"ok": True, "n": len(rows), "draft": n_draft, "file": str(OUT),
+    target = out or OUT
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(page, encoding="utf-8")
+    return {"ok": True, "n": len(rows), "draft": n_draft, "file": str(target),
             "src": src.name, "by_action": dict(c)}
 
 

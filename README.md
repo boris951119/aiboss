@@ -61,6 +61,18 @@ ollama pull qwen3:14b && ollama pull bge-m3
 open data/reply/review/draft_review.html
 ```
 
+## 定时看新回复（只读、不发）
+
+```bash
+.venv/bin/python -m agents.reply.watch --status        # 只看状态
+.venv/bin/python -m agents.reply.watch --once          # 跑一拍
+.venv/bin/python -m agents.reply.watch --interval 900  # 常驻，15 分钟一拍
+```
+
+每拍：读「消息」角标 → 读列表顶部几屏 → 和快照比指纹（对方最后说话 + 内容变了）
+→ **只打开这几条**出草稿。首次运行只建基线，不开任何会话。
+为什么不能"全量重扫"、红点为什么算 1 条，见 `SPEC.md` 14。
+
 ## 发送（默认不发）
 
 ```bash
