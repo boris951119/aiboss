@@ -44,15 +44,15 @@ elif ! $PY -c "import sys;sys.path.insert(0,'.');from src import apicfg;p=apicfg
 fi
 
 # ---------------------------------------------------------------- 1. 浏览器
-if $PY -c "import sys; sys.path.insert(0,'.'); from src.browser import alive; sys.exit(0 if alive($CDP) else 1)" >/dev/null 2>&1; then
-  echo "✓ BOSS 浏览器已连接（调试端口 ${CDP}）"
-else
-  echo "▶ 启动 BOSS 浏览器（首次约 10 秒）..."
-  if ! $PY -m src.browser "$CDP"; then
-    echo
-    echo "  浏览器没起来，页面还是能打开，但「开始投递」用不了。"
-    echo "  日志：data/chrome-start.log"
-  fi
+# 端口活着 ≠ BOSS 还在。用户把 BOSS 标签关掉、只留求职台那一个页时，端口照样通，
+# 旧逻辑就打印"✓ 已连接"却没开任何 BOSS 页——表现就是"重启了求职台，BOSS 没跟着开"
+# （2026-12-05 15:22 实撞）。现在统一交给 src.browser：
+#   端口不在 → 拉起；端口在但没 BOSS 页 → 补一个；再补「消息」页（盯消息要读它）。
+echo "▶ 检查 BOSS 浏览器（调试端口 ${CDP}）..."
+if ! $PY -m src.browser "$CDP" --chat; then
+  echo
+  echo "  浏览器没起来，页面还是能打开，但「开始投递」用不了。"
+  echo "  日志：data/chrome-start.log"
 fi
 echo
 

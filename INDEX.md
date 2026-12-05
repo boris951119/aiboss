@@ -823,3 +823,20 @@ JD 写的是「面向零售场景的 AI agent 产品打磨、分析用户反馈�
 上一次读数 `0 @ 15:15` 没被覆盖。`test_watch.py` 59/59。
 
 **未验**：真连续失败 3 拍没跑到 `warn`；`inbox.md` 只在假数据上出过。
+
+### 10.22 启动时补 BOSS 标签：端口活着 ≠ BOSS 页还在（2026-12-05 15:24）
+
+| 文件 | 改了什么 |
+|---|---|
+| `src/browser.py` | `ensure_tab()`（有就不开、没有才补）、`ensure_chat()`、`ensure()` 现在返回 `opened_tab`；`--selftest` 5/5；`python -m src.browser <port> --chat` 可手工补 |
+| `start.command` | 不再只问「9222 通不通」，统一交给 `src.browser`：端口不在就拉起、没有 BOSS 页就补、再补一个「消息」页 |
+| `web/server.py` | 未改逻辑：`/api/run start` 与 `/api/browser/launch` 里的 `browser.ensure` 自动获得补标签行为 |
+| `.github/workflows/ci.yml` | 加 `python -m src.browser --selftest` |
+
+**现场**：用户重启求职台后 "BOSS 没跟着默认打开"。实查 9222 只有一个标签
+`http://127.0.0.1:8081/`——端口通、BOSS 页没了；旧逻辑打印"✓ 已连接"就过去了。
+
+**实测**：`python -m src.browser 9222 --chat` → 补开列表页 + 消息页；再跑一次
+「已在（1 个）」不重复开。`watch --status` 随即读到 `0（hidden-zero）quiet`。
+
+**边界**：只在启动器和"用户点开始投递"时补；盯消息的线程自己不补标签。

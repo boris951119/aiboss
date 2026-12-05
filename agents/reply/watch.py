@@ -600,12 +600,12 @@ def status() -> int:
     busy = _busy_reason()
     print(f"投递：{busy or '没在跑'}｜锁：{_lock_pid() or '无'}")
     a = load_alert()
-    if a:
-        print(f"告警：连续 {a.get('fails') or 0} 拍没盯上"
-              f"{'｜' + a['reason'] if a.get('reason') else ''}"
-              f"（{a.get('level')}）")
+    fails = int(a.get("fails") or 0)
+    if fails:
+        print(f"告警：连续 {fails} 拍没盯上"
+              f"{'｜' + a['reason'] if a.get('reason') else ''}（{a.get('level')}）")
     else:
-        print("告警：无")
+        print(f"告警：无（最近正常 {a.get('at') or '—'}）")
     return 0
 
 

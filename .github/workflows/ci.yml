@@ -51,6 +51,9 @@ jobs:
         run: python -m agents.reply.send --selftest
       - name: 看新回复自测
         run: python -m agents.reply.watch --selftest
+      # 启动时要补 BOSS 标签（端口活着不等于页在）。纯函数，不连浏览器。
+      - name: 浏览器补标签自测
+        run: python -m src.browser --selftest
 
   privacy:
     name: 隐私与密钥守门
