@@ -329,10 +329,15 @@ def _busy_reason() -> str:
 
 async def cycle(max_open: int = MAX_OPEN, use_jd: bool = True,
                 make_page: bool = True, screens: int = 2,
-                dry_pick: bool = False, force: bool = False) -> dict:
+                dry_pick: bool = False, force: bool = False,
+                badge: dict | None = None) -> dict:
     """跑一拍：**先比角标** → 有变化才读列表 → 挑新的 → 只开这几条 → 出草稿。
 
     `dry_pick=True` 时只看不点（挑出来但不打开），用于验证和演示。
+
+    `badge=` 由调用方把**刚读到的那一次**传进来（自动线程已经探过一遍）。
+    传了就不再重读：同一件事在几秒内读两次，第二次会把 `rise` 抹成 `same`——
+    2026-12-05 21:02 真发生的那次就是这样，日志写着 same，看着像「本来就有 1 条」。
 
     `force=True` 时跳过"安静就不看"那道闸，角标是 0 也照样读一遍列表。
     它是**手动**口令（`--once --force`），给两种情形用：用户说"现在帮我看看有没有
@@ -355,8 +360,15 @@ async def cycle(max_open: int = MAX_OPEN, use_jd: bool = True,
     r = await ChatReader.attach()
     try:
         # ① 只读「消息」那一项，和上一次比。安静的时候整拍就到此为止。
-        bs = await unreadmod.note_state(r.cdp, "watch:开始")
-        d = bs["delta"]
+        # 调用方已经把这一次读过了（自动线程先探再进来），就别重读：重读会把
+        # rise 抹成 same，日志和 inbox 上看着像「本来就有」。
+        if badge is not None:
+            bs = badge
+            d = bs.get("delta") or {"state": "rise", "new": True, "probe": False,
+                                    "msg": "沿用调用方的读数"}
+        else:
+            bs = await unreadmod.note_state(r.cdp, "watch:开始")
+            d = bs["delta"]
         base = {"at": datetime.now().isoformat(timespec="seconds"),
                 "baseline": False, "badge": bs, "delta": d["state"],
                 "delta_msg": d["msg"], "listed": 0, "opened": 0, "drafted": 0}

@@ -113,14 +113,45 @@ function fromCfg(said, key) {
     ? ` <span class="fromcfg">配置默认</span>` : "";
 }
 
+// 岗位卡（SPEC 15）：每个方向自己带城市和薪资下限，所以不再有一行「岗位」。
+// 标记来源是要紧的：AI 建议的卡和用户亲手定的卡长一样，他会分不清哪些是自己说过的。
+const SRC_LABEL = { profile: "预设", ai: "AI 建议", user: "你定的" };
+
+function positionCards(g) {
+  const pos = g.positions || [];
+  if (!pos.length) {
+    return `<div class="posbox"><div class="posempty">
+      还没有方向：在右边说想投什么，或者点「AI 配满」。</div></div>`;
+  }
+  return `<div class="posbox">` + pos.map((p) => `
+    <div class="poscard ${p.source === "ai" ? "ai" : ""}">
+      <div class="postop"><b>${esc(p.name)}</b>
+        <span class="possrc ${esc(p.source || "")}">${SRC_LABEL[p.source] || ""}</span>
+        <div class="grow"></div>
+        <span class="posmeta">${esc((p.cities || []).join("/") || "城市未定")} · ${
+          p.salary_min ? esc(String(p.salary_min)) + "K 起" : "薪资未设"}</span>
+      </div>
+      ${p.why ? `<div class="poswhy">${esc(p.why)}</div>` : ""}
+    </div>`).join("") + `</div>`;
+}
+
+function posRowHtml(p) {
+  const q = p || {};
+  return `<div class="posrow">
+    <input class="pname" value="${esc(q.name || "")}" placeholder="岗位名，如 AI产品经理">
+    <input class="pcity" value="${esc((q.cities || []).join("、"))}" placeholder="城市">
+    <input class="pmins" type="number" min="1" max="500"
+           value="${q.salary_min || ""}" placeholder="K">
+    <button class="btn sm ghost pdel" title="删掉这个方向">✕</button>
+  </div>`;
+}
+
 function goalRows(g, said) {
   const rows = [
-    ["岗位", (g.roles || []).join("、"), "还没谈定", "roles"],
     ["城市", (g.cities || []).join("、"), "不限", "cities"],
     ["薪资", g.salary_min ? `${g.salary_min}-${g.salary_max}K` : "", "未设", "salary_min"],
     ["底线", floorText(g), "未设（不按城市卡）", "city_floors"],
     ["排除", (g.exclude_directions || []).join("、"), "无", "exclude_directions"],
-    ["搜索词", (g.search_keywords || []).join("、"), "由岗位派生", "search_keywords"],
   ];
   return rows.map(([k, v, empty, key]) => `
     <div class="goalrow"><div class="k">${k}</div>
@@ -133,6 +164,29 @@ function goalRows(g, said) {
 // 免得用户以为漏配了。
 function searchRow(state) {
   const sp = state.search || {};
+  const groups = state.search_groups || [];
+  if (groups.length > 1) {
+    // 5 组都列出来，并明说这一刀执行层只跑第 1 组——不写清楚，用户会以为
+    // 5 个方向都投过了。
+    const list = groups.map((g, i) => `<div>${i === 0 ? "先搜" : "再搜"}
+      <em>${esc(g.keyword)}</em> · ${esc((g.cities || []).join("→"))} · ${
+      g.salary_min ? g.salary_min + "K 起" : "薪资未设"}</div>`).join("");
+    return `<div class="searchrow"><div class="k">本轮搜索</div>
+      <div class="v">${list}
+      <span class="dim">共 ${groups.length} 组；执行层这一版只跑第 1 组</span></div></div>`;
+  }
+  // 草稿配了 5 个、生效的只有 1 个时，最要紧的是说清"现在只按 1 个搜"。
+  // 不写这句，用户看着 5 张卡会以为 5 个方向都在投。
+  const preview = state.search_preview || [];
+  if (groups.length <= 1 && preview.length > 1) {
+    const kw = (sp.keyword || "").trim();
+    const extra = (sp.filters || []).map((f) => f.item).filter(Boolean).join(" · ");
+    return `<div class="searchrow"><div class="k">本轮搜索</div>
+      <div class="v"><em>${esc(kw || "（未定）")}</em> · ${
+      esc((sp.cities || []).join("→") || "当前页")}${extra ? " · " + esc(extra) : ""}
+      <div class="dim">草稿里另外 ${preview.length - 1} 个方向还没生效，确认后按 ${
+      preview.length} 组搜：${esc(preview.slice(1).map((g) => g.keyword).join("、"))}</div></div></div>`;
+  }
   if (sp.enabled === false) {
     return `<div class="searchrow"><div class="k">本轮搜索</div>
       <div class="v dim">已关闭搜索，按页面当前列表投递（会混入外地岗位）</div></div>`;
@@ -176,8 +230,11 @@ function renderGoal(state) {
     box.className = "goalbox";
     box.innerHTML = `
       <div class="goalhead"><div class="t">编辑投递目标</div><div class="grow"></div></div>
+      <div class="posbox" id="posrows">
+        ${(draft.positions || []).map(posRowHtml).join("")}
+      </div>
+      <button class="btn sm ghost" id="g_addpos" style="margin-top:7px">+ 加一个方向（最多 5 个）</button>
       <div class="gedit">
-        <label><span>岗位</span><input id="g_roles" value="${esc((draft.roles || []).join("、"))}" placeholder="AI产品经理、智能体产品经理"></label>
         <label><span>城市</span><input id="g_cities" value="${esc((draft.cities || []).join("、"))}" placeholder="北京、天津"></label>
         <label><span>薪资</span>
           <input id="g_min" type="number" style="max-width:70px" value="${draft.salary_min || ""}">
@@ -186,12 +243,23 @@ function renderGoal(state) {
         </label>
         <label><span>底线</span><input id="g_floors" value="${esc(floorsToInput(draft))}" placeholder="北京:20、天津:15（留空=不分城市）"></label>
         <label><span>排除</span><input id="g_ex" value="${esc((draft.exclude_directions || []).join("、"))}" placeholder="增长、广告营销"></label>
-        <label><span>搜索词</span><input id="g_kw" value="${esc((draft.search_keywords || []).join("、"))}" placeholder="留空则用岗位名"></label>
+        <label><span>搜索词</span><input id="g_kw" value="${esc((draft.search_keywords || []).join("、"))}" placeholder="留空则用方向名"></label>
       </div>
       <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:9px">
         <button class="btn sm" id="g_cancel">取消</button>
         <button class="btn primary sm" id="g_save">保存</button>
       </div>`;
+    const bindDel = () => {
+      box.querySelectorAll(".pdel").forEach((b) => {
+        b.onclick = () => { b.closest(".posrow").remove(); };
+      });
+    };
+    bindDel();
+    $("#g_addpos").onclick = () => {
+      if (box.querySelectorAll(".posrow").length >= 5) return toast("最多 5 个方向");
+      $("#posrows").insertAdjacentHTML("beforeend", posRowHtml({}));
+      bindDel();
+    };
     $("#g_cancel").onclick = () => { S.editing = false; renderGoal(S.state); };
     $("#g_save").onclick = saveGoal;
     return;
@@ -206,18 +274,41 @@ function renderGoal(state) {
   box.innerHTML = `
     <div class="goalhead">
       <div class="t">投递目标</div>${badge}<div class="grow"></div>
+      <button class="btn sm" id="g_ai" title="按简历推几个相邻方向">AI 配满</button>
       ${dirty ? `<button class="btn primary sm" id="g_ok">确认</button>` : ""}
       <button class="btn sm" id="g_edit">${dirty ? "改草稿" : "编辑"}</button>
     </div>
+    ${positionCards(show)}
     ${goalRows(show, (state.goal || {}).said)}
     ${searchRow(state)}
     ${confirmed && dirty ? `<div style="margin-top:8px;font-size:11.5px;color:#92400e">
       对话改了目标，确认后才按新目标投。当前生效的仍是：
-      ${esc((confirmed.roles || []).join("、") || "（空）")}</div>` : ""}`;
+      ${esc(((confirmed.positions || []).map((p) => p.name)).join("、") || "（空）")}</div>` : ""}`;
 
   const ok = $("#g_ok");
   if (ok) ok.onclick = confirmGoal;
+  const ai = $("#g_ai");
+  if (ai) ai.onclick = suggestPositions;
   $("#g_edit").onclick = () => { S.editing = true; renderGoal(S.state); };
+}
+
+async function suggestPositions() {
+  const btn = $("#g_ai");
+  if (btn) { btn.disabled = true; btn.textContent = "在想…"; }
+  try {
+    const d = await api("/api/goal/suggest", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ n: 3 }),
+    });
+    if (d.goal) S.state.goal = d.goal;
+    renderGoal(S.state);
+    renderRun(S.state);
+    toast(d.note || "已补方向");
+  } catch (e) {
+    toast("配方向失败：" + e.message);
+    const b = $("#g_ai");
+    if (b) { b.disabled = false; b.textContent = "AI 配满"; }
+  }
 }
 
 function splitList(v) {
@@ -225,8 +316,40 @@ function splitList(v) {
 }
 
 async function saveGoal() {
+  const box = $("#goalbox");
+  const draft = S.state.goal.draft || {};
+  const old = {};
+  (draft.positions || []).forEach((p) => { old[p.name] = p; });
+
+  // 从每行的输入框收。source/why/locked 按名字从原卡继承：
+  // 用户改个城市不该把「这是 AI 建议」改写成「这是你说的」，也不该解锁。
+  const positions = [...box.querySelectorAll(".posrow")].map((r) => {
+    const name = r.querySelector(".pname").value.trim();
+    if (!name) return null;
+    const prev = old[name] || {};
+    const cities = splitList(r.querySelector(".pcity").value);
+    const minv = r.querySelector(".pmins").value;
+    return {
+      name,
+      cities: cities.length ? cities : undefined,
+      salary_min: minv ? Number(minv) : undefined,
+      keywords: prev.keywords || [name],
+      source: prev.source || "user",
+      why: prev.why || "",
+      locked: prev.locked || false,
+    };
+  }).filter(Boolean);
+
+  // 删掉的名字要记进 dismissed，否则后端补预设时会把它加回来——
+  // 用户眼里的「删了」，在服务端看起来和「还没生成」一模一样。
+  const kept = new Set(positions.map((p) => p.name));
+  const removed = (draft.positions || []).map((p) => p.name).filter((n) => !kept.has(n));
+  const dismissed = [...(draft.dismissed || []), ...removed]
+    .filter((n, i, a) => a.indexOf(n) === i).slice(0, 12);
+
   const payload = {
-    roles: splitList($("#g_roles").value),
+    positions,
+    dismissed,
     cities: splitList($("#g_cities").value),
     salary_min: $("#g_min").value ? Number($("#g_min").value) : undefined,
     salary_max: $("#g_max").value ? Number($("#g_max").value) : undefined,

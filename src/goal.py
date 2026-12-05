@@ -71,6 +71,10 @@ def _defaults() -> dict:
         pass                 # 配置坏了也要能开页面，用兜底值
     return {
         "roles": [],
+        # 岗位卡（SPEC 15）：每张带自己的城市与薪资下限。roles 由它派生，
+        # 不再独立写——两套能改的数据一定会吵架。
+        "positions": [],
+        "dismissed": [],          # 用户删掉的岗位名，assist 不再补回来
         "cities": list(cities),
         "salary_min": lo,
         "salary_max": hi,
@@ -186,15 +190,181 @@ def _clean_floors(v) -> dict | None:
     return dict(list(out.items())[:12])
 
 
+# ---------------------------------------------------------------- 岗位卡（SPEC 15）
+MAX_POSITIONS = 5          # 一次最多配 5 个方向
+PRESET_N = 2               # 其中 2 个来自 profile 的预设
+_SRC_ORDER = {"user": 0, "profile": 1, "ai": 2}
+
+# AI 精配的「why」不能是这种话。模型很容易写「发展前景好」「非常适合你」，
+# 那不是理由，是推销——用户点开一张卡看到这种话，等于没告诉他为什么推这个。
+_BLANK_WHY = ("前景好", "有前景", "发展空间", "适合你", "很适合", "值得一试",
+              "不错的选择", "可以考虑", "不错")
+
+
+def _profile_roles() -> list[dict]:
+    """profile.yaml 的 target_roles，按 weight 降序。取不到就返回空。"""
+    try:
+        from . import config_loader
+        prof = config_loader.profile() or {}
+    except Exception:  # noqa: BLE001
+        return []
+    out: list[dict] = []
+    for r in prof.get("target_roles") or []:
+        if isinstance(r, dict) and str(r.get("name") or "").strip():
+            out.append({"name": str(r["name"]).strip(),
+                        "keywords": [str(x).strip() for x in (r.get("keywords") or [])
+                                     if str(x).strip()],
+                        "weight": float(r.get("weight") or 0)})
+        elif isinstance(r, str) and r.strip():
+            out.append({"name": r.strip(), "keywords": [], "weight": 0.0})
+    out.sort(key=lambda x: -x["weight"])
+    return out
+
+
+def _floor_for(city: str, g: dict) -> int:
+    """这座城市的地板：目标卡 city_floors → profile 的 by_city → 卡片 salary_min。"""
+    floors = g.get("city_floors") or {}
+    if city in floors:
+        return int(floors[city])
+    try:
+        from . import config_loader
+        band = (config_loader.profile() or {}).get("salary_band") or {}
+        bc = band.get("by_city") or {}
+        if city in bc:
+            return int(float(bc[city]))
+    except Exception:  # noqa: BLE001
+        pass
+    return int(g.get("salary_min") or 0)
+
+
+def _clean_position(p, g: dict) -> dict | None:
+    """一张岗位卡。`name` 必须有；缺城市/薪资就按这张卡自己的城市补默认。"""
+    if not isinstance(p, dict):
+        return None
+    name = str(p.get("name") or "").strip()[:20]
+    if not name:
+        return None
+
+    cities = [str(c).strip()[:8] for c in (p.get("cities") or []) if str(c).strip()]
+    if not cities:
+        cities = list(g.get("cities") or [])
+    smin = _clean_int(p.get("salary_min"), 1, 500)
+    if smin is None:
+        # 一张卡可能带多个城市（"这个方向北京天津都投"）。卡上的 salary_min
+        # 取各城市地板里**最低**的那条：宁可多投不漏，逐城的差异判定层仍按
+        # city_floors 各算各的。取第一个城市的话，天津 15K 的岗位会被卡的
+        # 20K 误拦——那正是这一刀要解决的问题。
+        lows = [x for x in (_floor_for(c, g) for c in cities) if x]
+        smin = min(lows) if lows else int(g.get("salary_min") or 0)
+
+    src = str(p.get("source") or "").strip()
+    if src not in _SRC_ORDER:
+        src = "user"
+    kws = [str(x).strip()[:30] for x in (p.get("keywords") or []) if str(x).strip()]
+    return {
+        "name": name,
+        "keywords": kws[:3] or [name],
+        "cities": cities[:6],
+        "salary_min": smin or 0,
+        "source": src,
+        # 被当成「用户说的」就锁住：之后 AI 补齐不许改它，也不许删它。
+        "locked": bool(p.get("locked")) or src == "user",
+        "why": str(p.get("why") or "").strip()[:160],
+    }
+
+
+def check_ai_position(p: dict, others: list[dict], g: dict) -> tuple[bool, str]:
+    """AI 精配的一张卡能不能进。五条，任一不过整张丢（SPEC 15.3）。"""
+    name = str(p.get("name") or "").strip()
+    if not name:
+        return False, "没有岗位名"
+    if len(name) > 20:
+        return False, "岗位名太长"
+
+    why = str(p.get("why") or "").strip()
+    if len(why) < 8:
+        return False, "没说清凭什么推这个（why 太短）"
+    if any(b in why for b in _BLANK_WHY) and len(why) <= 16:
+        return False, f"理由是空话：{why}"
+
+    for o in others:
+        on = str(o.get("name") or "")
+        if not on:
+            continue
+        if name == on or name in on or on in name:
+            return False, f"和已有的「{on}」重复"
+
+    for ex in (g.get("exclude_directions") or []):
+        ex = str(ex).strip()
+        if ex and (ex in name or name in ex):
+            return False, f"命中了排除方向「{ex}」"
+
+    cities = [str(c).strip() for c in (p.get("cities") or []) if str(c).strip()]
+    allowed = set(g.get("cities") or [])
+    if cities and allowed and any(c not in allowed for c in cities):
+        bad = [c for c in cities if c not in allowed]
+        return False, f"加了目标以外的城市：{'、'.join(bad)}"
+    return True, ""
+
+
+def _clean_positions(v, g: dict) -> list[dict]:
+    """整块清洗。超过 5 个时按 user > profile > ai 决定留谁，但保持原顺序。"""
+    if not isinstance(v, list):
+        return []
+    cands: list[dict] = []
+    for p in v:
+        c = _clean_position(p, g)
+        if c and not any(c["name"] == x["name"] for x in cands):
+            cands.append(c)
+    if len(cands) <= MAX_POSITIONS:
+        return cands
+    keep = {x["name"] for x in
+            sorted(cands, key=lambda x: _SRC_ORDER[x["source"]])[:MAX_POSITIONS]}
+    return [c for c in cands if c["name"] in keep]
+
+
+def autofill_positions(g: dict) -> list[dict]:
+    """把 profile 的前 2 个预设补进卡里。**幂等**：已有的、用户删过的不动。
+
+    空白卡不补：用户还没谈过目标就先给两张卡，`load()` 的 dirty 会判成
+    「已经谈出内容」，页面一打开就是「待确认」，等于替他做了决定。
+    """
+    pos = list(g.get("positions") or [])
+    if not pos and not g.get("roles"):
+        return []
+    dismissed = {str(x).strip() for x in (g.get("dismissed") or []) if str(x).strip()}
+    names = {p["name"] for p in pos}
+    have = sum(1 for p in pos if p.get("source") == "profile")
+    for r in _profile_roles():
+        if have >= PRESET_N:
+            break
+        if r["name"] in names or r["name"] in dismissed:
+            continue
+        # 第一条关键词必须是岗位名。profile 里的 keywords 是**能力词**
+        # （多智能体协作、知识图谱检索…），拿去 BOSS 搜出来的是杂物：
+        # 实测「多智能体协作」天津 0 张、北京 9 张，而「智能体系统产品经理」两城都有。
+        kws = [r["name"]] + [k for k in (r["keywords"] or []) if k != r["name"]][:2]
+        c = _clean_position({"name": r["name"], "keywords": kws,
+                             "source": "profile"}, g)
+        if c:
+            pos.append(c)
+            names.add(c["name"])
+            have += 1
+    # 走一遍优先级再截断：预设要能挤掉 AI 建议。直接 `pos[:5]` 是"先到先得"，
+    # AI 先占了位，预设就进不来——那 2+3 的比例就守不住了。
+    return _clean_positions(pos, g)
+
+
 def normalize(patch: dict, base: dict | None = None) -> dict:
     """把模型或前端送来的半成品补成全量目标卡。
 
     只接受已知字段：模型偶尔会自己发明 "job_type"、"platform" 这类键，
     放进去就会一直躺在文件里没人认领，之后排查时还要猜它是干什么的。
     """
-    out = dict(base or DEFAULT)
-    if "roles" in patch:
-        out["roles"] = _clean_list(patch["roles"])
+    # 用 DEFAULT 打底再覆盖：`base` 可能是老文件、也可能是人手写的一份残缺卡。
+    # 只 `dict(base)` 的话，缺 salary_min 就会在下面 `out["salary_min"]` 上崩掉
+    # —— 一个字段缺失不该让整张卡读不出来。
+    out = {**DEFAULT, **(base or {})}
     if "cities" in patch:
         out["cities"] = _clean_list(patch["cities"], 6)
     if "exclude_directions" in patch:
@@ -231,6 +401,29 @@ def normalize(patch: dict, base: dict | None = None) -> dict:
         # 只说了「最低 10K」这种不分城市的口径 → 清掉分城市门槛。
         # 不清的话，用户说「10K 以上都能投」，北京还按配置里的 20 拦，话就白说了。
         out["city_floors"] = {}
+    # ---- 岗位卡是真源，roles 只是派生（SPEC 15.2）。
+    # 只给 roles 的老写法（模型、旧前端、老文件）在这里转成卡，不让两边各自能改。
+    gave_positions = isinstance(patch.get("positions"), list)
+    if gave_positions:
+        out["positions"] = _clean_positions(patch["positions"], out)
+    elif "roles" in patch:
+        out["positions"] = _clean_positions(
+            [{"name": r, "source": "user"} for r in _clean_list(patch["roles"])], out)
+
+    if "dismissed" in patch:
+        # 用户删掉的卡记在这里，否则每次前端回传 positions 时，"这张是删了"
+        # 和"这张还没生成"在服务端看起来一模一样，预设会被一次次补回来。
+        out["dismissed"] = _clean_list(patch["dismissed"], 12)
+
+    # 老卡迁移：确认过 roles 但还没有 positions 的那些。
+    # 只在**这次没显式给 positions** 时才迁——否则用户把卡删光（positions: []）
+    # 会被旧的 roles 原地复活，"删不掉"就是这么来的。
+    if not gave_positions and not out.get("positions") and out.get("roles"):
+        out["positions"] = _clean_positions(
+            [{"name": r, "source": "user"} for r in out["roles"]], out)
+    out["positions"] = out.get("positions") or []
+    out["roles"] = [p["name"] for p in out["positions"]]
+
     # 没给搜索词就由岗位方向派生——这是"推荐搜索条件"的落点
     if not out["search_keywords"] and out["roles"]:
         out["search_keywords"] = _clean_list(out["roles"], 10)
@@ -245,11 +438,18 @@ def load() -> dict:
     否则页面一打开就显示"目标已确定"，而其实一个字都没谈过。
     """
     data = _read(GOAL_FILE, {})
-    draft = data.get("draft") or normalize({})
+    # 带 base 走一遍 normalize：老卡（只有 roles、没有 positions）在这里迁移成
+    # 岗位卡，不用等用户下一次操作。迁移是幂等的，读一百次结果一样。
+    raw = data.get("draft")
+    draft = normalize({}, raw) if isinstance(raw, dict) else normalize({})
     # 老文件没这个字段（分城市底线是后加的）。补成配置里的值，
     # 和"目标未确认时引擎按 profile.yaml 判"保持一致，界面才不会说谎。
     draft.setdefault("city_floors", dict(DEFAULT.get("city_floors") or {}))
     confirmed = data.get("confirmed")
+    if isinstance(confirmed, dict):
+        # 已确认的老卡（只有 roles）同样迁移成岗位卡。不迁的话 searchplan 拿
+        # confirmed 去读 positions 会是空的，5 个方向一个都搜不出来。
+        confirmed = normalize({}, confirmed)
     memory = data.get("memory") or dict(DEFAULT_MEMORY)
     memory.setdefault("preferences", [])
     memory.setdefault("decisions", [])
@@ -284,6 +484,9 @@ def save_draft(patch: dict) -> dict:
     """对话或前端改目标。改完不自动生效，只标记 dirty。"""
     st = load()
     draft = normalize(patch, st["draft"])
+    # 补满 2 个预设。放在写盘前、只在真谈过目标时才补（空白卡不动）。
+    draft["positions"] = autofill_positions(draft)
+    draft["roles"] = [p["name"] for p in draft["positions"]]
     cur = _read(GOAL_FILE, {})
     cur["draft"] = draft
     # 只按"patch 里出现了哪些键"记，不按"值有没有变"记——用户把当前值原话
@@ -299,6 +502,10 @@ def save_draft(patch: dict) -> dict:
 def confirm() -> dict:
     """用户点「确认」。这是目标真正生效的唯一入口。"""
     st = load()
+    if not (st["draft"].get("positions") or []):
+        # 0 张卡确认下去，搜索层没有关键词可用，跑起来只会搜"空词"。
+        # 这里必须拦住并说清楚，而不是让他点完发现按钮没反应。
+        raise ValueError("先留一个方向再确认")
     cur = _read(GOAL_FILE, {})
     cur["confirmed"] = st["draft"]
     cur["confirmed_at"] = datetime.now().isoformat(timespec="seconds")
@@ -371,7 +578,17 @@ def brief(goal: dict | None = None) -> str:
     """一行文字摘要，注入对话 prompt 与投递日志。"""
     g = goal or (load()["confirmed"] or load()["draft"])
     parts = []
-    if g.get("roles"):
+    pos = g.get("positions") or []
+    if pos:
+        # 逐张写「方向（城市，N K 起）」。只写一个薪资区间，模型下一轮就会把
+        # 各张卡的差异揉平（和 city_floors 那条同一个坑）。
+        bits = []
+        for p in pos[:MAX_POSITIONS]:
+            c = "/".join(p.get("cities") or []) or "城市未定"
+            s = p.get("salary_min")
+            bits.append(f"{p.get('name', '')}（{c}{f'，{int(s)}K 起' if s else ''}）")
+        parts.append(f"目标 {len(pos)} 个方向：" + "、".join(bits))
+    elif g.get("roles"):
         parts.append("目标：" + "、".join(g["roles"]))
     if g.get("cities"):
         parts.append("城市：" + "、".join(g["cities"]))

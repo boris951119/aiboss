@@ -111,6 +111,12 @@ def _state() -> dict:
         # 「这轮打算怎么搜」要能看见：点开始投递前，用户得知道它去 BOSS 搜什么词、
         # 按什么顺序切城市、点了哪些筛选。不然又是一次黑箱。
         "search": searchplan.plan(),
+        # 5 个方向各搜各的。执行层这一刀还只跑第一组，所以两组数据都送：
+        # 页面上要能看见"它打算跑哪 5 组"，也要能看见"这次实际只跑第 1 组"。
+        "search_groups": searchplan.plan_all(),
+        # 草稿（还没确认）那几组。页面上要能说清楚："你配了 5 个，但现在只按
+        # 1 个在搜"——不说的话，用户看着 5 张卡会以为 5 个方向都在投。
+        "search_preview": searchplan.plan_all(st["draft"]),
         "chat": {
             "rounds": ses["rounds"][-40:],
             "summary": ses.get("summary") or "",
@@ -297,8 +303,23 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/goal/confirm":
-            st = goal.confirm()
+            try:
+                st = goal.confirm()
+            except ValueError as e:
+                # 0 张卡时 confirm 会拒绝。原样把话传回去，别让按钮"点了没反应"。
+                self._json({"ok": False, "error": str(e), "goal": goal.load()}, 400)
+                return
             self._json({"ok": True, "goal": st})
+            return
+
+        if path == "/api/goal/suggest":
+            # AI 精配 3 个方向。只写草稿，不确认、不投。
+            from src import positions
+            w = self._body()
+            r = positions.suggest(n=int(w.get("n") or 3))
+            if r.get("positions"):
+                r["goal"] = positions.apply(r["positions"])
+            self._json({"ok": bool(r.get("ok")), **r})
             return
 
         if path == "/api/memory":
@@ -408,7 +429,8 @@ def _auto_watch(stop, every: int = 600) -> None:
                     if d.get("new") or d.get("probe"):
                         if watch.take_lock():
                             try:
-                                r = asyncio.run(watch.cycle(make_page=True))
+                                # 把刚探到的读数带进去：同一件事别读两遍
+                                r = asyncio.run(watch.cycle(make_page=True, badge=b))
                             finally:
                                 watch.drop_lock()
                             print(f"[盯消息] {time.strftime('%H:%M')} {watch._summary(r)}")

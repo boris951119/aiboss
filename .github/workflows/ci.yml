@@ -43,7 +43,8 @@ jobs:
                    tests/test_timeframe.py \
                    tests/test_dedupe_window.py \
                    tests/test_send_guard.py \
-                   tests/test_watch.py; do
+                   tests/test_watch.py \
+                   tests/test_positions.py; do
             echo "=== $f ==="
             python "$f"
           done

@@ -855,3 +855,28 @@ JD 写的是「面向零售场景的 AI agent 产品打磨、分析用户反馈�
 
 **边界**：只跳闸，不跳 `seen` 和 `max_open`——没有指纹变过就一条都不开，
 角标 0 时最多开 1 条，绝不会变成全量重扫。
+
+### 10.24 一次配 5 个岗位：每张卡自己的城市与薪资（2026-12-05 21:30）
+
+| 文件 | 改了什么 |
+|---|---|
+| `SPEC.md` | 新增 §15：positions 是真源、roles 派生、2 预设 + 3 AI 精配、每卡默认填充、确认与锁定、搜索展开、不做什么 |
+| `src/goal.py` | `positions`/`dismissed` 字段、`_clean_position`/`_clean_positions`/`check_ai_position`/`autofill_positions`、老卡迁移、`confirm()` 拒绝 0 张、`brief()` 逐卡写 |
+| `src/positions.py`（新） | AI 精配 3 个：喂简历 + 已有卡，每个必须带 why；五条校验；模型挂了明说 ok=False |
+| `src/searchplan.py` | `plan_all()` 一张卡一组、`plan_all(g)` 可传草稿预览、`brief()` 写「第 1/N 组」与「其余未执行」 |
+| `src/persona.py` | 用户说「配 5 个/多给几个方向」时顺手跑一次精配（`_asks_more`，宁可漏不可误） |
+| `web/server.py` | `/api/goal/suggest`；`/api/state` 增 `search_groups`（生效）与 `search_preview`（草稿）；confirm 0 张返回 400 |
+| `web/app.js` / `index.html` | 5 张岗位卡（来源标记 + AI 理由）、按卡编辑（名称/城市/薪资/删）、「AI 配满」、搜索计划列 5 组并说明只跑第 1 组 |
+| `tests/test_positions.py`（新） | 判据 22 共 35 条；CI 已加 |
+| `PLAN.md` | §12.13 判据 22 + 实测表 + 已知缺口 |
+
+**为什么 roles 只能派生**：判定层、`brief()`、旧页面都读 `roles`。两边都能写的话，
+一定出现「卡上 5 个方向、判定按 1 个方向」的错位——不报错，只是悄悄少投。
+
+**现场两件事**：
+- 第一版 prompt 按技能栈推，给出「AI产品测试工程师」「AI系统工程师」两个执行岗。
+  加「按他干过的角色推」之后变成解决方案架构师 / 产品负责人 / 可靠性工程师。
+- profile 的 keywords 是能力词，拿去搜「多智能体协作」天津 0 张、北京 9 张。
+  改成「岗位名 + 能力词」两城各 15 张。
+
+**已知缺口**：判定层薪资仍读目标卡全局 `city_floors`，不跟卡走。执行层接 5 组时必须改。

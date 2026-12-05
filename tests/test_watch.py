@@ -56,8 +56,10 @@ class FakeCdp:
 
     def __init__(self, b: dict | None = None):
         self.b = b or badge(0)
+        self.evals = 0                  # 读了几次角标
 
     async def eval(self, _js: str):
+        self.evals += 1
         return json.dumps(self.b)
 
 
@@ -98,7 +100,7 @@ async def fake_draft_one(r, s, idx, cache, use_jd):  # noqa: ANN001
 
 def run_case(sessions: list[dict], state: Path, log: Path, drafts: Path,
              steps: int = 1, b: dict | None = None, busy: str = "",
-             force: bool = False):
+             force: bool = False, badge: dict | None = None):
     from agents.reply import draft as draftmod
 
     reader = FakeReader(sessions, b)
@@ -115,7 +117,8 @@ def run_case(sessions: list[dict], state: Path, log: Path, drafts: Path,
     try:
         outs = []
         for _ in range(steps):
-            outs.append(asyncio.run(watch.cycle(make_page=False, force=force)))
+            outs.append(asyncio.run(watch.cycle(make_page=False, force=force,
+                                                badge=badge)))
         return outs, reader
     finally:
         (watch.STATE, watch.LOG, draftmod.DRAFT_DIR, unread.BADGE,
@@ -229,6 +232,19 @@ def main() -> int:
         chk("没有一条指纹变过 → 一条都不开",
             r4b.get("opened") == 0, str(r4b.get("opened")))
         chk("结果里留 forced 标记", r4b.get("forced") is True)
+
+        print("\n判据 22｜调用方探到的 rise，不许被重读抹成 same")
+        passed = {**badge(1), "delta": {"state": "rise", "new": True,
+                                        "probe": False, "msg": "调用方探到：0→1"}}
+        outs, reader = run_case(sess2, state, log, drafts, b=badge(1),
+                                badge=passed)
+        r22 = outs[0]
+        chk("delta 仍是 rise", r22.get("delta") == "rise", str(r22.get("delta")))
+        chk("不再重读角标（evals == 0）", reader.cdp.evals == 0,
+            str(reader.cdp.evals))
+        chk("读数沿用调用方那份（没被换成新读的）",
+            (r22.get("badge") or {}).get("text") == "1",
+            str((r22.get("badge") or {}).get("text")))
 
         print("\n判据 15｜读不到角标 / 投递在跑 → 不猜、不抢")
         outs, reader = run_case(sess2, state, log, drafts, b=badge(None))

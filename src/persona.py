@@ -90,6 +90,17 @@ class GoalPatch(BaseModel):
         return goal._clean_floors(v)
 
 
+# 用户要「多配几个方向」的说法。命中才去跑 AI 精配（一次模型调用）：
+#   这条启发式宁可漏，不可误——误一次就是悄悄替他加了方向。
+_ASK_MORE = ("配5个", "配 5 个", "5个岗位", "5 个岗位", "五个岗位", "配齐", "配满",
+             "多给几个", "再给几个", "多几个方向", "再配几个", "帮我配")
+
+
+def _asks_more(text: str) -> bool:
+    t = (text or "").strip()
+    return any(k in t for k in _ASK_MORE)
+
+
 def _patch_note(patch: dict) -> str:
     """把这轮写进目标卡的字段翻成一句人话，显示在回复下面。
 
@@ -230,6 +241,18 @@ def reply(user_text: str) -> dict:
     if detail:
         note = (f"已记入草稿：{detail}" if changed
                 else f"你说和当前目标一致，没有改动：{detail}")
+
+    # 用户说「配 5 个 / 多给几个方向」→ 顺手跑一次 AI 精配。
+    # 这是启发式，只在命中时才多花一次模型调用；没命中一个字都不多说。
+    if _asks_more(user_text):
+        from . import positions as posmod
+        r = posmod.suggest()
+        if r.get("positions"):
+            posmod.apply(r["positions"])
+            extra = f"补了 {len(r['positions'])} 个方向，去卡上看看要不要留。"
+        else:
+            extra = "精配没跑成：" + (r.get("note") or "模型没接上")
+        note = "；".join(x for x in (note, extra) if x)
 
     session.append("agent", text, note=note)
     session.compress_if_needed()

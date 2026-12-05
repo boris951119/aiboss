@@ -116,8 +116,55 @@ def filters() -> list[dict]:
     return out
 
 
+def positions_of(g: dict | None = None) -> list[dict]:
+    """目标卡上的岗位卡（SPEC 15）。老卡没有 positions 时合成一张。"""
+    g = g if g is not None else _goal_for_search()
+    pos = [p for p in (g.get("positions") or []) if isinstance(p, dict) and p.get("name")]
+    if pos:
+        return pos
+    kw = keyword()
+    if not kw:
+        return []
+    return [{"name": kw, "keywords": [kw], "cities": cities(),
+             "salary_min": g.get("salary_min"), "source": "user"}]
+
+
+def plan_all(g: dict | None = None) -> list[dict]:
+    """一张卡一组：{position, keyword, cities, salary_min, filters, ...}。
+
+    各搜各的城市，**不合并**：把「AI产品经理」和「AI讲师」的城市揉成
+    「北京→天津→…」一串，等于替用户决定了「谁先谁后」，也让日志再也对不上
+    「哪个方向搜到了什么」。
+
+    `g` 传草稿时用来预览「确认后会怎么搜」，不传就按生效的那份。
+    """
+    g = g if g is not None else _goal_for_search()
+    base = plan()
+    out: list[dict] = []
+    for p in positions_of(g)[:goal.MAX_POSITIONS]:
+        kws = [k for k in (p.get("keywords") or []) if k]
+        kw = (kws[0] if kws else str(p.get("name") or "")).strip()
+        city_list = [c for c in (p.get("cities") or []) if c] or base["cities"]
+        out.append({
+            "position": p.get("name") or kw,
+            "keyword": kw,
+            "cities": city_list,
+            "salary_min": p.get("salary_min") or 0,
+            "source": p.get("source") or "user",
+            "filters": base["filters"],
+            "skipped": base["skipped"],
+            "city_control": base["city_control"],
+            "enabled": base["enabled"],
+        })
+    return out
+
+
 def plan() -> dict:
-    """给页面和日志看的一整份计划，含「哪些没设、为什么」。"""
+    """给页面和日志看的一整份计划，含「哪些没设、为什么」。
+
+    这是**第一组**（也是当前执行层唯一会跑的那组）。5 组的总览走
+    `plan_all()`；`positions` 字段让页面知道还有几组没跑。
+    """
     cfg = config_loader.filters() or {}
     chosen = filters()
     chosen_groups = {c["group"] for c in chosen}
@@ -148,17 +195,30 @@ def plan() -> dict:
         "city_control": fmap_loc,
         "note": "搜索只缩到「对的方向 + 对的城市」，配不配交给判定层",
         "enabled": bool(cfg.get("search_enabled", True)),
+        "position_count": len(positions_of()),
     }
 
 
 def brief() -> str:
-    """一行摘要，写进运行日志，事后能对上「这轮到底搜了什么」。"""
+    """一行摘要，写进运行日志，事后能对上「这轮到底搜了什么」。
+
+    执行层这一刀还只跑第一组，所以必须把「还有几组没跑」写出来——
+    日志上写着 5 个方向、实际只搜了 1 个，比不写更糟。
+    """
     p = plan()
+    groups = plan_all()
     parts = []
-    if p["keyword"]:
-        parts.append(f"关键词「{p['keyword']}」")
-    if p["cities"]:
-        parts.append("城市 " + "→".join(p["cities"]))
+    if len(groups) > 1:
+        first = groups[0]
+        parts.append(f"本轮执行第 1/{len(groups)} 组：{first['keyword']}"
+                     f"（{'→'.join(first['cities'])}）")
+        parts.append("其余 " + "、".join(
+            f"{g['position']}" for g in groups[1:]) + " 未执行")
+    else:
+        if p["keyword"]:
+            parts.append(f"关键词「{p['keyword']}」")
+        if p["cities"]:
+            parts.append("城市 " + "→".join(p["cities"]))
     if p["filters"]:
         parts.append("筛选 " + "、".join(f"{f['group']}={f['item']}" for f in p["filters"]))
     else:
