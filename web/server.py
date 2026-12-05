@@ -389,20 +389,36 @@ def _auto_watch(stop, every: int = 600) -> None:
     from agents.reply import unread, watch
 
     stop.wait(5)                       # 等浏览器/服务就绪，别一启动就报错
+    last = ""
     while not stop.is_set():
         try:
-            if not watch._busy_reason():
+            if watch._busy_reason():
+                pass                   # 投递在跑：让路，既不记失败也不清告警
+            else:
                 b = unread.check_sync()
                 d = b.get("delta") or {}
-                if d.get("new") or d.get("probe"):
-                    if watch.take_lock():
-                        try:
-                            r = asyncio.run(watch.cycle(make_page=True))
-                        finally:
-                            watch.drop_lock()
-                        print(f"[盯消息] {time.strftime('%H:%M')} {watch._summary(r)}")
+                if not b.get("ok") or d.get("state") == "unreadable":
+                    a = watch.note_fail(b.get("reason") or d.get("msg") or "读不到角标",
+                                        b.get("kind") or "")
+                    # 只在"刚坏"和"坏到该喊"这两个时刻出声，别每拍刷屏
+                    if a["fails"] in (1, watch.FAIL_WARN):
+                        print(f"[盯消息] ⚠ 连续 {a['fails']} 拍没盯上：{a['reason']}")
+                else:
+                    watch.note_ok(d.get("state") or "")
+                    if d.get("new") or d.get("probe"):
+                        if watch.take_lock():
+                            try:
+                                r = asyncio.run(watch.cycle(make_page=True))
+                            finally:
+                                watch.drop_lock()
+                            print(f"[盯消息] {time.strftime('%H:%M')} {watch._summary(r)}")
+                    elif last != "quiet":
+                        print(f"[盯消息] {time.strftime('%H:%M')} 安静：{d.get('msg')}")
+                    last = "quiet" if d.get("state") == "quiet" else "changed"
         except Exception as e:  # noqa: BLE001 —— 这一拍失败不该让常驻退出
-            print(f"[盯消息] 这一拍失败：{type(e).__name__}: {e}")
+            a = watch.note_fail(f"{type(e).__name__}: {e}", "exception")
+            if a["fails"] in (1, watch.FAIL_WARN):
+                print(f"[盯消息] ⚠ 连续 {a['fails']} 拍没盯上：{a['reason']}")
         stop.wait(every)
 
 

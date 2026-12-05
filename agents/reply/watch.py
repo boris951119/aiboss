@@ -66,10 +66,14 @@
 
 用法：
 
-    python -m agents.reply.watch --status          # 看状态，不动页面
+    python -m agents.reply.watch --status          # 看状态、告警，不动页面
     python -m agents.reply.watch --once            # 跑一拍（挑新的→出草稿）
     python -m agents.reply.watch --interval 900    # 常驻，每 15 分钟一拍
     python -m agents.reply.watch --selftest        # 纯函数自测，不连浏览器
+
+出货在哪：`data/reply/inbox.md`（给人看的一行一条）、
+`data/reply/drafts/watch_*.jsonl`（原始）、`data/reply/review/watch_latest.html`（核对页）。
+盯不住了在哪：`data/ui/watch_alert.json`（连续 3 拍读不到才升 warn）。
 """
 
 from __future__ import annotations
@@ -91,6 +95,11 @@ STATE = ROOT / "data" / "reply" / "watch_state.json"
 LOG = ROOT / "data" / "reply" / "watch_log.jsonl"
 LOCK = ROOT / "data" / "reply" / "watch.lock"
 RUNDIR = ROOT / "data" / "reply" / "review"
+INBOX = ROOT / "data" / "reply" / "inbox.md"          # 给人看的那一页
+ALERT_FILE = ROOT / "data" / "ui" / "watch_alert.json"  # 盯不住了的那条告警
+
+# 连续几拍没盯上才告警。偶尔一次读不到（用户切到别的标签）不该喊。
+FAIL_WARN = 3
 
 # 一拍最多开几条。开多了等于变相全量，而且一次清一堆未读，用户会懵。
 MAX_OPEN = 8
@@ -190,6 +199,93 @@ def log_line(d: dict) -> None:
     LOG.parent.mkdir(parents=True, exist_ok=True)
     with LOG.open("a", encoding="utf-8") as f:
         f.write(json.dumps(d, ensure_ascii=False) + "\n")
+
+
+# ------------------------------------------------------------------ 告警
+def load_alert() -> dict:
+    try:
+        return json.loads(ALERT_FILE.read_text(encoding="utf-8")) or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_alert(d: dict) -> dict:
+    try:
+        ALERT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        ALERT_FILE.write_text(json.dumps(d, ensure_ascii=False, indent=1),
+                              encoding="utf-8")
+    except OSError:
+        pass
+    return d
+
+
+def note_fail(reason: str, kind: str = "") -> dict:
+    """这一拍没盯上：累加次数，连续到 `FAIL_WARN` 才升级成告警。
+
+    为什么要计数：用户切到别的标签、Chrome 重启、模型超时，都会让某一拍失败。
+    一次失败就喊，等于天天喊；连喊三拍（默认 30 分钟）才是真出事了。
+    """
+    d = load_alert()
+    n = int(d.get("fails") or 0) + 1
+    out = {"fails": n, "kind": kind, "reason": reason,
+           "level": "warn" if n >= FAIL_WARN else "info",
+           "since": d.get("since") or datetime.now().isoformat(timespec="seconds"),
+           "at": datetime.now().isoformat(timespec="seconds")}
+    return _write_alert(out)
+
+
+def note_ok(note: str = "") -> dict:
+    """这一拍盯上了：告警归零。文件留着（`fails: 0`），页面据此判断"正常"。"""
+    return _write_alert({"fails": 0, "level": "ok", "note": note,
+                         "at": datetime.now().isoformat(timespec="seconds")})
+
+
+ACTION_CN = {"answer": "回复", "close_unfit": "婉拒（默认不发）",
+             "defer": "暂缓", "refuse": "不回", "skip": "跳过"}
+
+
+def _cell(x: str, n: int = 40) -> str:
+    """Markdown 表格单元格：竖线和换行会把表撑坏。"""
+    s = (x or "").replace("|", "／").replace("\n", " ").strip()
+    return s[:n] + ("…" if len(s) > n else "")
+
+
+def write_inbox(rows: list[dict], res: dict) -> str:
+    """把这一拍出的草稿写成**给人看的**一页，下次进对话直接读，不用翻 jsonl。
+
+    只在真的出了稿时覆盖；没有新稿的拍不动它——待看清单不该因为"这一拍没消息"
+    就被清空。
+    """
+    if not rows:
+        return ""
+    b = res.get("badge") or {}
+    lines = ["# 待看的回复", "",
+             "> watch 自动出稿：只落文件、不发。核对页 "
+             "`data/reply/review/watch_latest.html`", "",
+             f"- 这一拍：{res.get('at', '')}｜角标 {b.get('count')}（{b.get('kind')}）"
+             f"｜{res.get('delta')}：{res.get('delta_msg', '')}",
+             f"- 有草稿 {res.get('drafted')} 条｜动作 {res.get('by_action')}",
+             f"- 原始数据：`{res.get('file', '')}`", "",
+             "| # | 谁 | 公司 | 岗位 | 她最后说 | 建议 | 草稿首句 |",
+             "|---|---|---|---|---|---|---|"]
+    for i, x in enumerate(rows, 1):
+        job = x.get("job") or {}
+        if isinstance(job, dict):
+            jt = "·".join(v for v in (job.get("title"), job.get("salary")) if v)
+        else:
+            jt = str(job)
+        act = ACTION_CN.get(x.get("action") or "", x.get("action") or "")
+        first = (x.get("draft") or "").split("\n")[0] or f"（{x.get('why') or '无稿'}）"
+        lines.append("| {} | {} | {} | {} | {} | {} | {} |".format(
+            i, _cell(x.get("hr"), 12), _cell(x.get("company"), 16),
+            _cell(jt, 20), _cell(x.get("last"), 30), act, _cell(first, 48)))
+    lines += ["", f"共 {len(rows)} 条。要发哪条、怎么发，等你开口；这一步不发。", ""]
+    try:
+        INBOX.parent.mkdir(parents=True, exist_ok=True)
+        INBOX.write_text("\n".join(lines), encoding="utf-8")
+        return str(INBOX.relative_to(ROOT))
+    except (OSError, ValueError):
+        return ""
 
 
 # ------------------------------------------------------------------ 页面
@@ -342,6 +438,11 @@ async def cycle(max_open: int = MAX_OPEN, use_jd: bool = True,
                "drafted": sum(1 for x in rows if x.get("draft")),
                "by_action": dict(by), "sent": 0,
                "file": shown, "rows": rows}
+
+        # 给人看的一页（谁/公司/她最后一句/建议/草稿首句）。没出稿就不覆盖。
+        inbox = write_inbox(rows, res)
+        if inbox:
+            res["inbox"] = inbox
 
         if make_page:
             try:
@@ -498,6 +599,13 @@ def status() -> int:
     print(f"上次落盘：{st.get('last_draft') or '无'}")
     busy = _busy_reason()
     print(f"投递：{busy or '没在跑'}｜锁：{_lock_pid() or '无'}")
+    a = load_alert()
+    if a:
+        print(f"告警：连续 {a.get('fails') or 0} 拍没盯上"
+              f"{'｜' + a['reason'] if a.get('reason') else ''}"
+              f"（{a.get('level')}）")
+    else:
+        print("告警：无")
     return 0
 
 

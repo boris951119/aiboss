@@ -102,9 +102,12 @@ def run_case(sessions: list[dict], state: Path, log: Path, drafts: Path,
 
     reader = FakeReader(sessions, b)
     old = (watch.STATE, watch.LOG, draftmod.DRAFT_DIR, unread.BADGE,
+           watch.ALERT_FILE, watch.INBOX,
            watch.ChatReader.attach, draftmod._draft_one, watch._busy_reason)
     watch.STATE, watch.LOG, draftmod.DRAFT_DIR = state, log, drafts
     unread.BADGE = state.parent / "badge.json"     # 和状态文件同目录，用例间连续
+    watch.ALERT_FILE = state.parent / "watch_alert.json"
+    watch.INBOX = state.parent / "inbox.md"
     watch.ChatReader.attach = staticmethod(lambda *a, **k: _await(reader))  # type: ignore[assignment]
     draftmod._draft_one = fake_draft_one  # type: ignore[assignment]
     watch._busy_reason = lambda: busy     # type: ignore[assignment]
@@ -115,6 +118,7 @@ def run_case(sessions: list[dict], state: Path, log: Path, drafts: Path,
         return outs, reader
     finally:
         (watch.STATE, watch.LOG, draftmod.DRAFT_DIR, unread.BADGE,
+         watch.ALERT_FILE, watch.INBOX,
          watch.ChatReader.attach, draftmod._draft_one,
          watch._busy_reason) = old
 
@@ -229,6 +233,45 @@ def main() -> int:
         chk("角标状态没被这一拍改写",
             json.loads(bpath.read_text())["state"] == "unreadable",
             bpath.read_text()[:80])
+
+        print("\n判据 16｜盯不住了要能看见：告警计数与恢复")
+        apath = state.parent / "watch_alert.json"
+        old_files = (watch.ALERT_FILE, watch.INBOX)
+        watch.ALERT_FILE, watch.INBOX = apath, state.parent / "inbox.md"
+        a1 = watch.note_fail("消息页没开", "no-chat-tab")
+        a2 = watch.note_fail("消息页没开", "no-chat-tab")
+        a3 = watch.note_fail("消息页没开", "no-chat-tab")
+        chk("前两拍只是 info，不当告警", a1["level"] == "info" and a2["level"] == "info")
+        chk("第三拍升 warn", a3["level"] == "warn" and a3["fails"] == 3)
+        chk("告警落盘且带原因", apath.exists() and "消息页没开" in apath.read_text())
+        a4 = watch.note_ok("quiet")
+        chk("盯上之后归零", a4["fails"] == 0 and a4["level"] == "ok",
+            str(a4))
+        chk("告警文件留下恢复痕迹", "ok" in apath.read_text())
+
+        print("\n判据 17｜交接页：出了稿才有，没出稿不冲掉旧的")
+        viewer = state.parent / "inbox.md"
+        chk("出稿的那一拍写了 inbox", viewer.exists() and "待看的回复" in viewer.read_text())
+        chk("inbox 里有公司名和动作", "A公司" in viewer.read_text()
+            and "跳过" in viewer.read_text(), viewer.read_text()[:80])
+        before = viewer.read_text()
+        run_case([dict(sess[0], last="还在看机会吗"), dict(sess[1])], state, log,
+                 drafts, b=badge(0))
+        chk("下一拍没新稿 → 旧清单原样留着", viewer.read_text() == before)
+        watch.ALERT_FILE, watch.INBOX = old_files
+
+        print("\n判据 18｜读不到时别把 0 当成真的 0")
+        oldb = (unread.BADGE, unread.UI, unread.TRACE)
+        unread.BADGE = state.parent / "badge.json"
+        unread.UI, unread.TRACE = tmp / "unread.json", tmp / "trace.jsonl"
+        nct = unread._blind_out("no-chat-tab", "消息页没开")
+        chk("kind=no-chat-tab 且 ok=False", nct["kind"] == "no-chat-tab"
+            and nct["ok"] is False)
+        chk("count 是 None，不是 0", nct["count"] is None)
+        chk("差分判 unreadable", nct["delta"]["state"] == "unreadable")
+        chk("页面读到的也是 null",
+            json.loads((tmp / "unread.json").read_text())["count"] is None)
+        unread.BADGE, unread.UI, unread.TRACE = oldb
 
         print("\n判据 12-6｜落盘与日志")
         files = list(drafts.glob("watch_*.jsonl"))

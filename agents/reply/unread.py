@@ -64,6 +64,9 @@ ALERT = ROOT / "data" / "ui" / "unread_alert.json"
 BADGE = ROOT / "data" / "ui" / "badge_state.json"
 UI = ROOT / "data" / "ui" / "unread.json"        # 求职台读这份显示当前角标
 
+# 「消息」页的 URL 片段。读角标只认这个标签，别连到「职位」页去。
+CHAT_HINT = "/web/geek/chat"
+
 # 历史留多少条。只留最近这些，够回答"这中间到底变过几次"，也不至于越滚越大。
 HIST = 40
 
@@ -188,28 +191,50 @@ async def check(port: int = 9222) -> dict:
 
     返回 {ok, count, visible, kind, blocked, reason}。失败不抛——闸门坏了
     不该让整条流程崩，但 `ok=False` 必须让调用方看见，不能默认放行。
+
+    两条规矩（2026-12-05 15:20 补，都是为了"十分钟一拍"能长期跑）：
+
+    · **不抢前台**：`front=False`。读角标只需要一次 `eval`，不需要把 Chrome
+      窗口拽到最前。自动线程每 10 分钟拽一次窗口，谁用电脑谁烦。
+    · **只认聊天页那个标签**：`prefer="/web/geek/chat"`，且连上后再核一次 URL。
+      BOSS 同时开着「职位」标签，按默认 `prefer="zhipin"` 可能连到职位页——
+      那里没有 `.nav-chat-num`，会读成 `no-element`（看起来像"0 未读"）。
+      核不上就直说"消息页没开"，不猜。
     """
     from src.cdp import Cdp
 
     c = None
     try:
         c = Cdp(port)
-        await c.connect()
+        await c.connect(prefer=CHAT_HINT, front=False)
+        if CHAT_HINT not in (await c.url):
+            return _blind_out("no-chat-tab", "消息页没开：先在浏览器点右上角「消息」")
         # 走 note_state 而不是裸读：顺带把这一拍存成下一次的"上一次"。
         st = await note_state(c, "check")
         st["blocked"] = st["count"] > 0
         st["reason"] = "有未读，先回复再投" if st["count"] > 0 else ""
         return st
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "count": None, "visible": False, "kind": "error",
-                "blocked": False,
-                "reason": f"读不到未读角标：{type(e).__name__}: {e}"}
+        return _blind_out("error", f"连不上浏览器：{type(e).__name__}: {e}")
     finally:
         if c is not None:
             try:
                 await c.close()
             except Exception:  # noqa: BLE001
                 pass
+
+
+def _blind_out(kind: str, reason: str) -> dict:
+    """这一拍根本没读成：留痕、别覆盖上一次读数、给页面写 null。"""
+    st = {"ok": False, "exists": False, "visible": False, "count": None,
+          "raw": "", "kind": kind, "scope": "",
+          "at": datetime.now().isoformat(timespec="seconds")}
+    prev = load_badge()
+    d = delta(prev, st)
+    record(st, "check", d["state"])
+    save_badge(prev, st, d)
+    write_ui(None, "check", d)
+    return {**st, "delta": d, "blocked": False, "reason": reason}
 
 
 def check_sync(port: int = 9222) -> dict:

@@ -1564,13 +1564,43 @@ AI Agent 应用业务负责人…），不回 **13** 条（厂长 / Java / FDE /
 ### 14.5 一拍最多开 8 条
 
 `--max-open` 默认 8、上限 20。开多了等于变相全量，而且一次清一堆未读，
-用户会以为「未读怎么突然没了」。
+用户会以为「未读怎么突然没了」。差分判成 `rise` 时还多一条限制：
+**开的条数不超过角标说的条数**（角标 1 条就别开 8 个）。
 
 ### 14.6 不发
 
 `watch.py` 不 import `send`，也不出现任何点击发送的动作；
-`tests/test_watch.py` 有一条源码断言盯着。草稿只落 `data/reply/drafts/watch_*.jsonl`
-和 `data/reply/review/watch_latest.html`。
+`tests/test_watch.py` 有一条源码断言盯着。草稿只落 `data/reply/drafts/watch_*.jsonl`、
+`data/reply/review/watch_latest.html`，外加给人看的一页 `data/reply/inbox.md`（14.8）。
+
+### 14.8 无人值守的三件事（2026-12-05 15:20）
+
+自动线程要跑一整晚，就必须回答三个问题：**看没看见 / 坏了没有 / 出了什么**。
+
+**① 看没看见：只认「消息」那个标签，且不抢前台**
+
+`unread.check()` 改成 `connect(prefer="/web/geek/chat", front=False)`，连上后再核一次
+`location.href`。理由都是实撞出来的：
+
+- BOSS 同时开着「职位」标签。按默认 `prefer="zhipin"` 可能连到职位页——
+  那里没有 `.nav-chat-num`，会读成 `no-element`（看着像"0 未读"，其实什么都没看见）。
+  实测 15:19 用户把消息页关掉后，只剩 `.../web/geek/jobs` 一个标签，旧代码就会连上去。
+  现在直说 `kind=no-chat-tab`、`count=None`。
+- `front=True` 每拍一次 `Page.bringToFront`。读角标只做一次 `eval`，不需要把
+  Chrome 拽到最前；十分钟拽一次窗口，谁用电脑谁烦。
+
+**② 坏了没有：连续三拍才喊**
+
+`data/ui/watch_alert.json` 记 `fails`：读不到一次记 1（`level: info`），
+连续第 3 拍（默认 30 分钟）升 `warn`，盯上之后写回 `fails: 0`。
+一次失败就喊等于天天喊——切标签、Chrome 重启都会失败一次。
+终端只在「第 1 拍」和「到第 3 拍」这两个时刻出声，不刷屏。
+
+**③ 出了什么：`inbox.md` 交接**
+
+出稿的那一拍写 `data/reply/inbox.md`：谁、公司、岗位、她最后一句、建议动作、
+草稿首句，一行一条。**只在真出稿时覆盖**——没新稿的拍不动它，
+待看清单不该因为"这一拍没消息"被清空。
 
 ### 14.7 不做什么
 

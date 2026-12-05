@@ -805,3 +805,21 @@ JD 写的是「面向零售场景的 AI agent 产品打磨、分析用户反馈�
 `test_watch.py` 46/46。
 
 **未验**：真出现 `rise` 时自动出草稿的整链没在路上跑过（当前未读 0，造不出新消息）。
+
+### 10.21 无人值守：看没看见 / 坏了没有 / 出了什么（2026-12-05 15:20）
+
+| 文件 | 改了什么 |
+|---|---|
+| `agents/reply/unread.py` | `check()` 改 `connect(prefer="/web/geek/chat", front=False)` 并核 URL；新增 `_blind_out()`；失败分 `no-chat-tab`（消息页没开）与 `error`（连不上浏览器）；`CHAT_HINT` 常量 |
+| `agents/reply/watch.py` | `note_fail()/note_ok()`（`FAIL_WARN=3`，落 `data/ui/watch_alert.json`）；`write_inbox()`（`data/reply/inbox.md`，只在出稿时覆盖）；`status` 打印告警 |
+| `web/server.py` | 线程按失败计数出声（第 1 拍、第 3 拍各一次），安静时一轮只说一次 |
+| `tests/test_watch.py` | 59 条；新增判据 16（告警计数/恢复）、17（交接页不冲旧）、18（读不到时 `count=None`） |
+
+**实撞出来的两个坑**：① 用户把消息页关掉后只剩 `.../web/geek/jobs`，按默认
+`prefer="zhipin"` 会连到职位页、读成"没有角标"，看着像 0 未读——现在直说
+`no-chat-tab`；② 每拍 `Page.bringToFront` 会把 Chrome 拽到前台，十分钟一次。
+
+**实测**：15:19 只剩职位页时 `--status` → `None / no-chat-tab / unreadable`，
+上一次读数 `0 @ 15:15` 没被覆盖。`test_watch.py` 59/59。
+
+**未验**：真连续失败 3 拍没跑到 `warn`；`inbox.md` 只在假数据上出过。
