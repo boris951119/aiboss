@@ -97,7 +97,8 @@ async def fake_draft_one(r, s, idx, cache, use_jd):  # noqa: ANN001
 
 
 def run_case(sessions: list[dict], state: Path, log: Path, drafts: Path,
-             steps: int = 1, b: dict | None = None, busy: str = ""):
+             steps: int = 1, b: dict | None = None, busy: str = "",
+             force: bool = False):
     from agents.reply import draft as draftmod
 
     reader = FakeReader(sessions, b)
@@ -114,7 +115,7 @@ def run_case(sessions: list[dict], state: Path, log: Path, drafts: Path,
     try:
         outs = []
         for _ in range(steps):
-            outs.append(asyncio.run(watch.cycle(make_page=False)))
+            outs.append(asyncio.run(watch.cycle(make_page=False, force=force)))
         return outs, reader
     finally:
         (watch.STATE, watch.LOG, draftmod.DRAFT_DIR, unread.BADGE,
@@ -218,6 +219,16 @@ def main() -> int:
         chk("delta == cleared", r4.get("delta") == "cleared", str(r4.get("delta")))
         chk("opened == 0", r4.get("opened") == 0)
         chk("没读列表", reader.listed == 0, str(reader.listed))
+
+        print("\n判据 14b｜--force 只跳「安静就不看」这道闸，不跳快照")
+        outs, reader = run_case(sess2, state, log, drafts, b=badge(0), force=True)
+        r4b = outs[0]
+        chk("delta 仍报 quiet（没把安静说成有新消息）",
+            r4b.get("delta") == "quiet", str(r4b.get("delta")))
+        chk("强制时照样读列表", reader.listed > 0, str(reader.listed))
+        chk("没有一条指纹变过 → 一条都不开",
+            r4b.get("opened") == 0, str(r4b.get("opened")))
+        chk("结果里留 forced 标记", r4b.get("forced") is True)
 
         print("\n判据 15｜读不到角标 / 投递在跑 → 不猜、不抢")
         outs, reader = run_case(sess2, state, log, drafts, b=badge(None))

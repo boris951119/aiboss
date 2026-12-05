@@ -329,10 +329,16 @@ def _busy_reason() -> str:
 
 async def cycle(max_open: int = MAX_OPEN, use_jd: bool = True,
                 make_page: bool = True, screens: int = 2,
-                dry_pick: bool = False) -> dict:
+                dry_pick: bool = False, force: bool = False) -> dict:
     """跑一拍：**先比角标** → 有变化才读列表 → 挑新的 → 只开这几条 → 出草稿。
 
     `dry_pick=True` 时只看不点（挑出来但不打开），用于验证和演示。
+
+    `force=True` 时跳过"安静就不看"那道闸，角标是 0 也照样读一遍列表。
+    它是**手动**口令（`--once --force`），给两种情形用：用户说"现在帮我看看有没有
+    该回的"；以及链路的自有演练——角标差分造不出来时，靠它把"读列表→挑→开→出稿"
+    跑通。注意它只跳过闸，不跳过 `seen` 快照和 `cap`：没有一条指纹变过，照样一条
+    都不开，绝不会变成全量重扫。
     """
     from . import draft as draftmod
     from . import review_page
@@ -354,6 +360,8 @@ async def cycle(max_open: int = MAX_OPEN, use_jd: bool = True,
         base = {"at": datetime.now().isoformat(timespec="seconds"),
                 "baseline": False, "badge": bs, "delta": d["state"],
                 "delta_msg": d["msg"], "listed": 0, "opened": 0, "drafted": 0}
+        if force:
+            base["forced"] = True
 
         if d["state"] == "unreadable":
             st["cycles"] = int(st.get("cycles") or 0) + 1
@@ -364,7 +372,7 @@ async def cycle(max_open: int = MAX_OPEN, use_jd: bool = True,
             log_line(res)
             return res
 
-        if d["state"] in ("quiet", "cleared"):
+        if d["state"] in ("quiet", "cleared") and not force:
             st["cycles"] = int(st.get("cycles") or 0) + 1
             st["last_badge"] = bs.get("count")
             st["last_delta"] = d["state"]
@@ -506,6 +514,8 @@ def _summary(r: dict) -> str:
         return r.get("note", "让路")
     b = r.get("badge") or {}
     head = f"角标 {b.get('count')}（{b.get('kind')}）"
+    if r.get("forced"):
+        head = f"[强制] {head}"
     if r.get("delta_msg"):
         head += f"｜{r.get('delta')}：{r['delta_msg']}"
     if r.get("baseline"):
@@ -527,6 +537,7 @@ def main() -> int:
 
     once = "--once" in sys.argv
     dry_pick = "--dry-pick" in sys.argv
+    force = "--force" in sys.argv
     interval = 900
     if "--interval" in sys.argv:
         i = sys.argv.index("--interval")
@@ -550,7 +561,8 @@ def main() -> int:
     try:
         if once or dry_pick:
             r = asyncio.run(cycle(max_open=max_open, use_jd=use_jd,
-                                  make_page=make_page, dry_pick=dry_pick))
+                                  make_page=make_page, dry_pick=dry_pick,
+                                  force=force))
             print(_summary(r))
             if r.get("file"):
                 print("落盘", r["file"])
