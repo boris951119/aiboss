@@ -576,27 +576,35 @@ class CdpRunner:
         · **只读，不点会话**（SPEC 10.2）——点开会不可逆地清空未读；
         · 读不到 = None，**不当 0**，也不因此拦流程；
         · 默认只提示不擅自停：要不要停由 `reply.pause_apply_on_unread` 决定。
+
+        2026-12-05 追加：走 `unread.note_state`，也就是每一拍都和**上一次**的
+        读数比（上一次可能是上一轮投递留下的，也可能是「看新回复」那一拍留下的）。
+        单看"现在 3 条"说不了是不是刚来的，两次一减才知道。
         """
         try:
             from agents.reply import unread as _unread
-            st = await _unread.read_state_with(self.cdp)
+            st = await _unread.note_state(self.cdp, where)
         except Exception as e:  # noqa: BLE001
             logger.info("未读角标读不到（%s），这一拍跳过", type(e).__name__)
             return None
 
-        _unread.record(st, where)
-        _write_unread(st.get("count"), where, st.get("kind", ""))
+        d = st.get("delta") or {}
+        # `note_state` 已经把读数写进 data/ui/unread.json（页面读那份），这里不再重复写。
 
         cur, prev = st.get("count"), self.unread
         if st.get("kind") == "dot-only":
             logger.warning("「消息」只有红点、读不到条数，按 1 条算（%s）", where)
-        if cur and (prev is None or cur > prev):
-            d = _unread.alert(prev, cur, where)
+        rose = bool(d.get("new")) or bool(cur and (prev is None or cur > prev))
+        if rose:
+            al = _unread.alert(prev, cur, where)
             pause = self._unread_cfg()["pause"]
-            logger.warning("%s%s", d["msg"],
+            logger.warning("%s（%s，和上一次比：%s）%s", al["msg"], where,
+                           d.get("state") or "—",
                            "；按配置先回消息，投完这一条就停" if pause else "；本轮继续")
             if pause:
                 self.paused = True
+        else:
+            logger.info("「消息」%s（%s）：%s", cur, where, d.get("msg") or "无变化")
         self.unread = cur
         return st
 

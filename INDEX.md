@@ -784,3 +784,24 @@ JD 写的是「面向零售场景的 AI agent 产品打磨、分析用户反馈�
 
 **这条规矩为什么值钱**：干跑会点开 61 个会话、把它们全标已读；「看新回复」如果
 照搬全量，每小时就把用户未读清一遍。现在它只消耗"真的要回的那几条"。
+
+### 10.20 判有没有未读：和上一次比，不认单次读数（2026-12-05 14:40）
+
+| 文件 | 改了什么 |
+|---|---|
+| `agents/reply/unread.py` | 新增 `BADGE` 状态文件（`data/ui/badge_state.json`，留最近 40 拍）、`delta()` 纯函数、`note_state()`、`last_badge()`；`record()` 多一列 `delta`；`check()` 改走 `note_state`；盲读（不在聊天页）**不覆盖**上一次读数 |
+| `agents/reply/watch.py` | 一拍改成「先比角标」：`quiet/cleared` → 不读列表直接收工；`unreadable` → 不开会话；`rise` 才去挑，且开的条数 ≤ 角标条数；投递在跑整拍 `skipped`；`judge()` 增 `unread-flag` |
+| `cdp_run.py` | `observe_unread()` 改走 `note_state`，投递途中的读数也计入「上一次」，告警带上差分结论 |
+| `web/server.py` | 进程内 `auto-watch` 线程（默认 600 秒一拍），**没有开关**；只在 `rise/probe` 才往下走出草稿；`--watch-every 0` 关 |
+| `tests/test_watch.py` | 46 条断言；新增判据 13（差分表 10 条）、判据 14（`quiet` 拍 `sessions()` 调用 0 次）、判据 15（读不到/投递中零动作）、`unread-flag` |
+| `SPEC.md` / `PLAN.md` | §14.3A / §12.9 判据 13 |
+
+**口子在哪**：单次读数只说明"现在几条"，说明不了"是不是刚来的"。两次一减：
+`0→3` 才是新消息；`3→1` 只是"还有"，走指纹兜底；`3→0` 是读完了；
+读不到单列 `unreadable`（当成 0 会把存量未读全判成新的，一次误判就是几十个会话被点开）。
+
+**实测数字**：真实页面 `--status` 判 `baseline`（此前没落过状态），`--once` 判
+`quiet`，`listed=0 / opened=0`（`sessions()` 一次没调）。`--selftest` 17/17，
+`test_watch.py` 46/46。
+
+**未验**：真出现 `rise` 时自动出草稿的整链没在路上跑过（当前未读 0，造不出新消息）。

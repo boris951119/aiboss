@@ -36,6 +36,34 @@
 本文件不 import `send`，也不出现任何点击发送的动作。草稿只落 jsonl + 核稿页。
 `tests/test_watch.py` 有一条源码断言盯着这件事。
 
+## 2026-12-05 第二刀：判"有没有"改成**看角标变化**，不再每拍都读列表
+
+用户口径：
+
+> 盯消息这个本来就得是自动的。我们需要这一次和大模型的反馈，对比最近的
+> 上一次，通过「消息」那个位置的变化，来判断有没有未读消息。
+
+所以每一拍**先比角标**（`unread.note_state`），按结论决定走多远：
+
+| 差分结论 | 这一拍做什么 | 会不会动页面 |
+|---|---|---|
+| `quiet` / `cleared` | 什么也不做，直接收工 | 只读了一个角标 |
+| `unreadable` | 不判断，不开任何会话 | 只读了一个角标 |
+| `baseline` | 记基线 | 读列表，**不开会话** |
+| `rise` | 有新消息 → 读列表、挑新的、只开这几条 | 读列表 + 开 ≤角标条数 |
+| `same` / `fall` / `coarse` | 数量说不清 → 只读列表指纹兜底 | 读列表，挑得到才开 |
+
+也就是说：**没变化的那一拍，连会话列表都不读**。以前每拍都滚两屏、比 40 条
+指纹，白跑一遍；现在安静的时候只有一次 `eval`，快且零副作用。
+
+挑的时候还有一层兜底：指纹（时间 + 最后一句）看不出来的"对方又发了同一句"，
+靠列表上的未读标记补 —— 见 `judge()` 的 `unread-flag`。
+
+## 投递在跑时让路
+
+浏览器只有一个，投递正在点岗位的时候切到聊天页会把它打断。所以这一拍先看
+`src.runner` 是不是活着，活着就整拍跳过（`skipped: busy`），等下一拍。
+
 用法：
 
     python -m agents.reply.watch --status          # 看状态，不动页面
@@ -100,6 +128,11 @@ def judge(s: dict, seen: dict, now: datetime | None = None) -> tuple[bool, str]:
         return True, "text-changed"
     if int(prev.get("tries") or 0) >= MAX_TRIES and prev.get("failed"):
         return False, "gave-up"
+    # 指纹看不出来的那种：对方又说了一句一模一样的话（"在吗" → "在吗"），
+    # 时间也没变（同一分钟内）。列表上的未读标记这时是唯一的证据。
+    # 开完这一条未读就没了，不会每拍都开；读不出内容的会在上面 gave-up 掉。
+    if s.get("unread"):
+        return True, "unread-flag"
     return False, "unchanged"
 
 
@@ -186,10 +219,22 @@ async def top_sessions(r: ChatReader, screens: int = 2) -> list[dict]:
     return out
 
 
+def _busy_reason() -> str:
+    """投递正在跑就别抢浏览器。返回非空表示要让路。"""
+    try:
+        from src import runner
+        s = runner.status()
+    except Exception:  # noqa: BLE001
+        return ""
+    if s.get("alive"):
+        return f"投递在跑（pid {s.get('pid')}）"
+    return ""
+
+
 async def cycle(max_open: int = MAX_OPEN, use_jd: bool = True,
                 make_page: bool = True, screens: int = 2,
                 dry_pick: bool = False) -> dict:
-    """跑一拍：看角标 → 读顶部列表 → 挑新的 → 只开这几条 → 出草稿。
+    """跑一拍：**先比角标** → 有变化才读列表 → 挑新的 → 只开这几条 → 出草稿。
 
     `dry_pick=True` 时只看不点（挑出来但不打开），用于验证和演示。
     """
@@ -197,46 +242,78 @@ async def cycle(max_open: int = MAX_OPEN, use_jd: bool = True,
     from . import review_page
 
     st = load_state()
+    busy = _busy_reason()
+    if busy:
+        res = {"at": datetime.now().isoformat(timespec="seconds"), "skipped": busy,
+               "baseline": False, "opened": 0, "drafted": 0, "listed": 0,
+               "note": f"{busy}，这一拍让路，什么也没做"}
+        log_line(res)
+        return res
+
     r = await ChatReader.attach()
     try:
-        badge = await unreadmod.read_state_with(r.cdp)
-        unreadmod.record(badge, "watch:开始")
+        # ① 只读「消息」那一项，和上一次比。安静的时候整拍就到此为止。
+        bs = await unreadmod.note_state(r.cdp, "watch:开始")
+        d = bs["delta"]
+        base = {"at": datetime.now().isoformat(timespec="seconds"),
+                "baseline": False, "badge": bs, "delta": d["state"],
+                "delta_msg": d["msg"], "listed": 0, "opened": 0, "drafted": 0}
 
+        if d["state"] == "unreadable":
+            st["cycles"] = int(st.get("cycles") or 0) + 1
+            st["last_badge"] = bs.get("count")
+            st["last_delta"] = d["state"]
+            save_state(st)
+            res = {**base, "note": d["msg"] + "，不开任何会话"}
+            log_line(res)
+            return res
+
+        if d["state"] in ("quiet", "cleared"):
+            st["cycles"] = int(st.get("cycles") or 0) + 1
+            st["last_badge"] = bs.get("count")
+            st["last_delta"] = d["state"]
+            st["checked_at"] = res_at = base["at"]
+            save_state(st)
+            res = {**base, "note": f"{d['msg']}；不读列表、不开会话（{res_at}）"}
+            log_line(res)
+            return res
+
+        # ② 有未读（或有变化）才读列表。只是读，不点开。
         sess = await top_sessions(r, screens)
+        base["listed"] = len(sess)
         baseline = not st["seen"]
 
         if baseline:
             for s in sess:
                 mark(st, s)
-            st["baseline_at"] = datetime.now().isoformat(timespec="seconds")
+            st["baseline_at"] = base["at"]
             st["cycles"] = int(st.get("cycles") or 0) + 1
+            st["last_badge"] = bs.get("count")
+            st["last_delta"] = d["state"]
             save_state(st)
-            res = {"at": datetime.now().isoformat(timespec="seconds"),
-                   "baseline": True, "badge": badge, "listed": len(sess),
-                   "opened": 0, "drafted": 0,
-                   "note": f"首次运行：记下 {len(sess)} 条基线，未打开任何会话"}
+            res = {**base, "baseline": True,
+                   "note": f"首次运行：记下 {len(sess)} 条基线（角标 {bs.get('count')}），未打开任何会话"}
             log_line(res)
             return res
 
-        cands = pick(sess, st["seen"], cap=max_open)
+        # 开的条数不超过角标说的条数：角标说有 2 条，就别开 8 个。
+        want = max(1, int(bs.get("count") or 1))
+        cands = pick(sess, st["seen"], cap=max(1, min(max_open, want)))
         if not cands:
             st["cycles"] = int(st.get("cycles") or 0) + 1
-            st["last_badge"] = badge.get("count")
+            st["last_badge"] = bs.get("count")
+            st["last_delta"] = d["state"]
             save_state(st)
-            res = {"at": datetime.now().isoformat(timespec="seconds"),
-                   "baseline": False, "badge": badge, "listed": len(sess),
-                   "opened": 0, "drafted": 0, "note": "没有新回复"}
+            res = {**base, "note": f"{d['msg']}；列表里没有该回的那条"}
             log_line(res)
             return res
 
         if dry_pick:
-            res = {"at": datetime.now().isoformat(timespec="seconds"),
-                   "baseline": False, "badge": badge, "listed": len(sess),
-                   "opened": 0, "drafted": 0, "picked": [
-                       {"hr": s.get("hr"), "company": s.get("company"),
-                        "job": "", "why": why, "last": (s.get("last") or "")[:50]}
-                       for s, why in cands],
-                   "note": "只看不点（--dry-pick）"}
+            res = {**base, "picked": [
+                {"hr": s.get("hr"), "company": s.get("company"),
+                 "job": "", "why": why, "last": (s.get("last") or "")[:50]}
+                for s, why in cands],
+                "note": "只看不点（--dry-pick）"}
             log_line(res)
             return res
 
@@ -261,9 +338,7 @@ async def cycle(max_open: int = MAX_OPEN, use_jd: bool = True,
             shown = str(out.relative_to(ROOT))
         except ValueError:          # 测试里 drafts 在临时目录，不是仓库子路径
             shown = str(out)
-        res = {"at": datetime.now().isoformat(timespec="seconds"),
-               "baseline": False, "badge": badge, "listed": len(sess),
-               "picked": len(cands), "opened": len(rows),
+        res = {**base, "picked": len(cands), "opened": len(rows),
                "drafted": sum(1 for x in rows if x.get("draft")),
                "by_action": dict(by), "sent": 0,
                "file": shown, "rows": rows}
@@ -276,7 +351,8 @@ async def cycle(max_open: int = MAX_OPEN, use_jd: bool = True,
                 res["page_error"] = f"{type(e).__name__}: {e}"
 
         st["cycles"] = int(st.get("cycles") or 0) + 1
-        st["last_badge"] = badge.get("count")
+        st["last_badge"] = bs.get("count")
+        st["last_delta"] = d["state"]
         st["last_draft"] = res["file"]
         save_state(st)
         log_line({k: v for k, v in res.items() if k != "rows"})
@@ -315,6 +391,9 @@ def take_lock() -> bool:
 
 
 def drop_lock() -> None:
+    """只删自己的锁。自动线程和手动 `--once` 可能同时在跑，别替别人解。"""
+    if _lock_pid() not in (None, os.getpid()):
+        return
     try:
         LOCK.unlink()
     except OSError:
@@ -322,14 +401,19 @@ def drop_lock() -> None:
 
 
 def _summary(r: dict) -> str:
-    if r.get("baseline"):
-        return r.get("note", "")
-    if not r.get("opened"):
-        return r.get("note") or "没有新回复"
+    if r.get("skipped"):
+        return r.get("note", "让路")
     b = r.get("badge") or {}
-    return (f"角标 {b.get('count')}（{b.get('kind')}）｜列出 {r.get('listed')} 条"
-            f"｜挑出 {r.get('picked')} 条｜开 {r.get('opened')} 条"
-            f"｜有草稿 {r.get('drafted')} 条｜动作 {r.get('by_action')}")
+    head = f"角标 {b.get('count')}（{b.get('kind')}）"
+    if r.get("delta_msg"):
+        head += f"｜{r.get('delta')}：{r['delta_msg']}"
+    if r.get("baseline"):
+        return f"{head}｜{r.get('note', '')}"
+    if not r.get("opened"):
+        return f"{head}｜{r.get('note') or '没有新回复'}"
+    return (f"{head}｜列出 {r.get('listed')} 条｜挑出 {r.get('picked')} 条"
+            f"｜开 {r.get('opened')} 条｜有草稿 {r.get('drafted')} 条"
+            f"｜动作 {r.get('by_action')}")
 
 
 def main() -> int:
@@ -401,10 +485,19 @@ def status() -> int:
     b = unreadmod.check_sync()
     print(f"未读角标：{b.get('count')}（{b.get('kind')}）"
           f"{'｜' + b['reason'] if b.get('reason') else ''}")
+    d = b.get("delta") or {}
+    if d:
+        print(f"和上一次比：{d.get('state')}｜{d.get('msg')}")
+    lb = unreadmod.last_badge()
+    if lb.get("last"):
+        print(f"上一次读数：{lb['last'].get('count')}（{lb['last'].get('kind')}）"
+              f" @ {lb['last'].get('at') or '—'}")
     print(f"快照：{len(st['seen'])} 条会话｜已跑 {st.get('cycles', 0)} 拍"
-          f"｜基线 {st.get('baseline_at') or '未建'}")
+          f"｜基线 {st.get('baseline_at') or '未建'}"
+          f"｜上一拍结论 {st.get('last_delta') or '—'}")
     print(f"上次落盘：{st.get('last_draft') or '无'}")
-    print(f"锁：{_lock_pid() or '无'}")
+    busy = _busy_reason()
+    print(f"投递：{busy or '没在跑'}｜锁：{_lock_pid() or '无'}")
     return 0
 
 
@@ -451,6 +544,23 @@ def selftest() -> int:
     # 关键安全：baseline 状态下，所有会话都"没见过"，但 cycle 不许开。
     # 这里只证纯函数；开不开由 cycle 的 baseline 分支决定，见 test_watch.py。
     case.append(("pick 不修改入参", len(seen) >= 1))
+
+    # 差分：判"有没有新消息"靠这一次和上一次相减，不靠单次读数。
+    U = unreadmod
+    z = {"ok": True, "exists": True, "visible": False, "count": 0, "kind": "hidden-zero"}
+    n1 = {"ok": True, "exists": True, "visible": True, "count": 1, "kind": "number"}
+    n3 = {"ok": True, "exists": True, "visible": True, "count": 3, "kind": "number"}
+    dot = {"ok": True, "exists": True, "visible": True, "count": 1, "kind": "dot-only"}
+    blind = {"ok": True, "exists": False, "visible": False, "count": 0, "kind": "no-element"}
+    case.append(("0 → 0 算安静", U.delta(z, z)["state"] == "quiet"))
+    case.append(("0 → 3 算来了新消息", U.delta(z, n3)["new"]))
+    case.append(("3 → 1 不算新消息", not U.delta(n3, n1)["new"]))
+    case.append(("3 → 1 仍要指纹兜底", U.delta(n3, n1)["probe"]))
+    case.append(("3 → 0 算读完了", U.delta(n3, z)["state"] == "cleared"))
+    case.append(("0 → 红点算来了新消息", U.delta(z, dot)["new"]))
+    case.append(("3 → 红点数量不可比", U.delta(n3, dot)["state"] == "coarse"))
+    case.append(("读不到就不判断", U.delta(n3, blind)["state"] == "unreadable"))
+    case.append(("上一次是空的只建基准", U.delta({}, n3)["state"] == "baseline"))
 
     bad = [n for n, v in case if not v]
     for n, v in case:

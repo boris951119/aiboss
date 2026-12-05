@@ -22,6 +22,32 @@
   文本是空串。旧实现 `parse_badge("") → 0`，会把红点当成没未读——
   这是本次修掉的真 bug。
 - 读不到 ≠ 0。`ok=False` 必须让调用方看见，不能默认放行。
+
+## 2026-12-05 再追加：判"有没有未读"靠**和上一次比**
+
+用户口径：
+
+> 盯消息这个本来就得是自动的。我们需要这一次和大模型的反馈，对比最近的
+> 上一次，通过「消息」那个位置的变化，来判断有没有未读消息。
+
+所以这里从"读一次给个数"再升一级：**每次读数都和上一次落地的那份比**。
+单次读数只说明"现在有几条"，说明不了"是不是刚来的"；两次一减才知道
+"这中间有没有冒新的"。判断口径落在 `delta()`：
+
+| 上一次 | 这一次 | 结论 | 要不要动 |
+|---|---|---|---|
+| 没记录 | 任意 | `baseline` | 只记账 |
+| 读不到 / 不在聊天页 | 任意 | `unreadable` | 不判断 |
+| 0 | 0 | `quiet` | 连列表都不用读 |
+| 0 | >0 | **`rise`** | 有新消息，去挑 |
+| >0 | 0 | `cleared` | 读完了，不动 |
+| >0 | 更多 | **`rise`** | 有新消息，去挑 |
+| >0 | 一样多 | `same` | 数量没变，可能有新旧替换→指纹兜底 |
+| >0 | 变少但仍 >0 | `fall` | 变少，指纹兜底 |
+| 红点（无数字）参与 | — | `coarse` | 数量不可比，指纹兜底 |
+
+「读不到」单独一档而不是当 0，是因为把"没看见"当成"已经清零"会让下一拍
+把存量未读全当成新消息——一次误判就是几十个会话被点开。
 """
 
 from __future__ import annotations
@@ -35,6 +61,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 TRACE = ROOT / "data" / "ui" / "unread_trace.jsonl"
 ALERT = ROOT / "data" / "ui" / "unread_alert.json"
+BADGE = ROOT / "data" / "ui" / "badge_state.json"
+UI = ROOT / "data" / "ui" / "unread.json"        # 求职台读这份显示当前角标
+
+# 历史留多少条。只留最近这些，够回答"这中间到底变过几次"，也不至于越滚越大。
+HIST = 40
 
 # 只在含「消息」两字的导航项里找角标。
 # 注意：导航项的内层 `<span class="nav-chat-num">` 在 0 未读时仍然存在，
@@ -164,7 +195,8 @@ async def check(port: int = 9222) -> dict:
     try:
         c = Cdp(port)
         await c.connect()
-        st = await read_state_with(c)
+        # 走 note_state 而不是裸读：顺带把这一拍存成下一次的"上一次"。
+        st = await note_state(c, "check")
         st["blocked"] = st["count"] > 0
         st["reason"] = "有未读，先回复再投" if st["count"] > 0 else ""
         return st
@@ -190,15 +222,18 @@ def check_sync(port: int = 9222) -> dict:
                 "reason": "当前上下文已有事件循环，不能嵌套调用"}
 
 
-def record(st: dict, where: str) -> dict:
+def record(st: dict, where: str, delta_state: str = "") -> dict:
     """落一条观测记录。投递任务里每次看角标都写一行，事后能对上"哪一刻开始有未读"。
 
     只写文件，不做判断——判断留在调用方，免得这里悄悄改了流程。
+    `delta_state` 写的是这一拍和上一拍比出来的结论（rise/quiet/…），
+    事后翻 trace 就能看出"这是新冒出来的，还是从上次一直在的"。
     """
     line = {"at": datetime.now().isoformat(timespec="seconds"),
             "where": where, "count": st.get("count"),
             "visible": st.get("visible"), "kind": st.get("kind"),
             "raw": st.get("raw"), "scope": st.get("scope", ""),
+            "delta": delta_state,
             "ok": st.get("ok", True)}
     try:
         TRACE.parent.mkdir(parents=True, exist_ok=True)
@@ -222,6 +257,156 @@ def alert(prev: int | None, cur: int, where: str) -> dict:
     return d
 
 
+def load_badge() -> dict:
+    """上一次落地的那份读数。没有就当空。"""
+    if not BADGE.exists():
+        return {}
+    try:
+        d = json.loads(BADGE.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _blind(st: dict | None) -> bool:
+    """这一拍算不算"没看见"。
+
+    `no-element` 是没登录 / 不在聊天页的那种 0，不是"真的 0 条"。
+    差别很要紧：把它当 0，下一拍一进聊天页看到 3 条，就会判成"新来了 3 条"，
+    然后去开 3 个会话——其实是早就躺着没读的。
+    """
+    if not st:
+        return True
+    if st.get("ok") is False:
+        return True
+    return str(st.get("kind") or "") in ("no-element", "error")
+
+
+def delta(prev: dict | None, cur: dict) -> dict:
+    """这一次 vs 最近一次。**纯函数**：不看页面、不写文件。
+
+    `prev` 可以传 `load_badge()` 的整份（带 `last`），也可以直接传那一份读数。
+    返回 `{state, new, probe, dirty, msg, prev, cur}`：
+
+    · `new`   —— 确定有新消息（rise），调用方可以放心去挑；
+    · `probe` —— 现在确实有未读，但单看数量说不清是不是新的（same/fall/coarse），
+                 不点开，只读列表指纹兜底；
+    · `dirty` —— 现在角标 > 0；
+    · 两个都 False 且 state 不是 unreadable —— 可以连列表都不读。
+    """
+    p = prev or {}
+    if isinstance(p, dict) and "last" in p:
+        p = p.get("last") or {}
+
+    cc = None if _blind(cur) else int(cur.get("count") or 0)
+    pc = None if _blind(p) else int(p.get("count") or 0)
+
+    def out(state: str, msg: str) -> dict:
+        return {
+            "state": state,
+            "new": state == "rise",
+            "probe": state in ("same", "fall", "coarse"),
+            "dirty": bool(cc),
+            "msg": msg,
+            "prev": p or None,
+            "cur": cur,
+            "at": datetime.now().isoformat(timespec="seconds"),
+        }
+
+    if cc is None:
+        return out("unreadable", "这一拍读不到「消息」角标（不在聊天页 / 未登录），不判断")
+    if pc is None:
+        # 上一拍没读到，这一拍读到了：只能重新建基准，不能算"新来了"
+        return out("baseline", f"上一次没读到角标，这一拍 {cc} 条，重新记基准")
+    if cc == 0 and pc == 0:
+        return out("quiet", "「消息」还是 0，没有新消息")
+    if cc == 0:
+        return out("cleared", f"「消息」从 {pc} 变成 0（已读掉），没有新消息")
+    if pc == 0:
+        return out("rise", f"「消息」从 0 变成 {cc}：来了新消息")
+    if (str(cur.get("kind")) == "dot-only") or (str(p.get("kind")) == "dot-only"):
+        return out("coarse", f"角标只有红点、数不出条数（{pc} → {cc}），数量不可比，走指纹兜底")
+    if cc > pc:
+        return out("rise", f"「消息」从 {pc} 涨到 {cc}：来了新消息")
+    if cc == pc:
+        return out("same", f"「消息」还是 {cc} 条，数量没变（可能一进一出，走指纹兜底）")
+    return out("fall", f"「消息」从 {pc} 降到 {cc}，变少（有被读了，仍走指纹兜底）")
+
+
+def save_badge(prev: dict, cur: dict, d: dict) -> dict:
+    """把这一拍存成"下一次的上一次"。history 只留最近 HIST 条。
+
+    一条特殊规矩：这一拍**没看见**（不在聊天页 / 没登录）时，不覆盖上一次
+    真正读到的数。否则下一次读到 3 条时，"上一次"是个读不到的 0，差分只能
+    判成 baseline，白白漏掉一次"从 0 变 3"的上升信号。
+    """
+    hist = list(prev.get("history") or []) if isinstance(prev, dict) else []
+    hist.append({"at": cur.get("at") or datetime.now().isoformat(timespec="seconds"),
+                 "count": cur.get("count"), "kind": cur.get("kind"),
+                 "visible": cur.get("visible"), "state": d.get("state")})
+    hist = hist[-HIST:]
+
+    keep = (prev.get("last") or {}) if _blind(cur) else None
+    last = keep if keep else {"at": cur.get("at") or "",
+                              "count": cur.get("count"),
+                              "kind": cur.get("kind"),
+                              "visible": cur.get("visible"),
+                              "raw": cur.get("raw", ""),
+                              "ok": cur.get("ok", True)}
+    out = {"last": last,
+           "state": d.get("state"),
+           "msg": d.get("msg"),
+           "history": hist,
+           "updated_at": datetime.now().isoformat(timespec="seconds")}
+    try:
+        BADGE.parent.mkdir(parents=True, exist_ok=True)
+        BADGE.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+    return out
+
+
+def write_ui(st: dict | None, where: str = "", d: dict | None = None) -> None:
+    """给求职台的那份读数。`None` = 没读到，跟 `0` 是两件事，不能写成 0。"""
+    try:
+        UI.parent.mkdir(parents=True, exist_ok=True)
+        UI.write_text(json.dumps(
+            {"count": None if st is None else st.get("count"),
+             "at": datetime.now().isoformat(timespec="seconds"),
+             "where": where,
+             "kind": "" if st is None else st.get("kind", ""),
+             "delta": (d or {}).get("state", ""),
+             "msg": (d or {}).get("msg", "")},
+            ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+async def note_state(cdp, where: str = "") -> dict:
+    """读一次 → 和上一次比 → 落盘 → 回一份带 `delta` 的状态。
+
+    **所有入口都走这里**（投递任务的 `observe_unread`、看新回复的每一拍），
+    这样"上一次"永远是最新的那份读数，不管是谁读的。
+    """
+    cur = await read_state_with(cdp)
+    prev = load_badge()
+    d = delta(prev, cur)
+    record(cur, where, d.get("state", ""))
+    save_badge(prev, cur, d)
+    write_ui(cur, where, d)
+    if d["new"]:
+        alert((d.get("prev") or {}).get("count"), cur.get("count"), where)
+    return {**cur, "delta": d}
+
+
+def last_badge() -> dict:
+    """给 status / 页面读：上一次是什么、这一次比出来什么。"""
+    d = load_badge()
+    return {"last": d.get("last") or None, "state": d.get("state") or "",
+            "msg": d.get("msg") or "", "at": d.get("updated_at") or "",
+            "history": (d.get("history") or [])[-8:]}
+
+
 def explain() -> dict:
     return {
         "selector": ".nav-chat-num（限定在「消息」那一项内）",
@@ -229,5 +414,7 @@ def explain() -> dict:
         "answers": "只有没有新消息，不回答是谁",
         "hidden_zero": "0 未读时元素仍在，但 display:none；只读文本会把隐藏的 0 当成真 0",
         "dot_only": "只有红点没有数字时文本为空，按 1 条算（旧实现会误判成 0）",
+        "delta": "单次读数只说明现在几条；和上一次相减才知道是不是刚来的",
         "trace": str(TRACE.relative_to(ROOT)),
+        "state": str(BADGE.relative_to(ROOT)),
     }

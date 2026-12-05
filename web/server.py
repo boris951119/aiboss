@@ -22,8 +22,10 @@ X-Filename 头（URI 编码，中文名不会乱码）。前端 fetch 直接传 
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
+import threading
 import traceback
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -364,11 +366,53 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, b"not found", "text/plain")
 
 
+def _auto_watch(stop, every: int = 600) -> None:
+    """自动盯「消息」：平时只读一个角标，角标一变才去看会话、出草稿。
+
+    用户口径（2026-12-05）：
+
+    > 盯消息这个本来就得是自动的。我们需要这一次和大模型的反馈，对比最近的
+    > 上一次，通过「消息」那个位置的变化，来判断有没有未读消息。
+
+    所以这里没有开关——服务一起来就常驻，十分钟一拍。每一拍只做一件事：
+    读「消息」那一项的角标，和上一次存下来的比（`unread.check_sync` 内部
+    会落盘）。比出来是 `rise` / `probe` 才继续往下走（读列表、开该开的、
+    出草稿）；`quiet` 的那一拍连会话列表都不碰。
+
+    三条保护：
+    · 投递在跑就让路（一个浏览器，不能两头抢）；
+    · 全程只读、不发（`watch` 里没有 send）；
+    · 没有「消息」页时读不到角标 → `unreadable`，不猜、不开会话。
+    """
+    import time
+
+    from agents.reply import unread, watch
+
+    stop.wait(5)                       # 等浏览器/服务就绪，别一启动就报错
+    while not stop.is_set():
+        try:
+            if not watch._busy_reason():
+                b = unread.check_sync()
+                d = b.get("delta") or {}
+                if d.get("new") or d.get("probe"):
+                    if watch.take_lock():
+                        try:
+                            r = asyncio.run(watch.cycle(make_page=True))
+                        finally:
+                            watch.drop_lock()
+                        print(f"[盯消息] {time.strftime('%H:%M')} {watch._summary(r)}")
+        except Exception as e:  # noqa: BLE001 —— 这一拍失败不该让常驻退出
+            print(f"[盯消息] 这一拍失败：{type(e).__name__}: {e}")
+        stop.wait(every)
+
+
 def main() -> int:
     import argparse
     ap = argparse.ArgumentParser(description="求职台")
     ap.add_argument("--port", type=int, default=8081)
     ap.add_argument("--open", action="store_true")
+    ap.add_argument("--watch-every", type=int, default=600,
+                    help="自动盯消息的间隔秒数；0 关掉（调试用）")
     args = ap.parse_args()
 
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
@@ -377,10 +421,18 @@ def main() -> int:
     if args.open:
         import webbrowser
         webbrowser.open(url)
+
+    stop = threading.Event()
+    if args.watch_every > 0:
+        threading.Thread(target=_auto_watch, args=(stop, args.watch_every),
+                         name="auto-watch", daemon=True).start()
+        print(f"自动盯「消息」：每 {args.watch_every} 秒一拍，只读、不发")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         print("\n已停止")
+    finally:
+        stop.set()
     return 0
 
 

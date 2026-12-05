@@ -1,14 +1,16 @@
-"""判据 12：「看新回复」只读、不发、只开该开的那几条。
+"""判据 12 + 13：「看新回复」只读、不发、只开该开的那几条；判有没有靠角标差分。
 
 不连浏览器、不调模型、不碰真实数据：把 `ChatReader.attach` 和
 `draft._draft_one` 换成假的，只验调度逻辑本身。
 
-四个必须成立的契约：
+必须成立的契约：
 
 1. **首次运行不开会话**（只建基线）——否则会把 392 个会话全点开，未读全清；
-2. **没有新回复时零动作**；
+2. **没有新回复时零动作**——角标没变，连会话列表都不读；
 3. **只有"对方最后说话且内容变了"的那条才开**，其余一条都不碰；
-4. **不出现任何发送动作**（源码断言）。
+4. **角标 0 但内容变了也不开**——没未读说明我读过了，不该再消耗一次；
+5. **读不到角标不猜**——不开任何会话，也不把"没看见"当 0；
+6. **不出现任何发送动作**（源码断言）。
 
     python tests/test_watch.py
 """
@@ -25,7 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from agents.reply import watch  # noqa: E402
+from agents.reply import unread, watch  # noqa: E402
 
 OK = 0
 FAIL = 0
@@ -41,19 +43,32 @@ def chk(name: str, cond: bool, detail: str = "") -> None:
         print(f"  ✗ {name}  {detail}")
 
 
+def badge(n: int | None, kind: str = "") -> dict:
+    """造一份 JS 会返回的角标原始结果。n=None 表示"看不见"（不在聊天页）。"""
+    if n is None:
+        return {"exists": False, "visible": False, "text": "", "scope": ""}
+    return {"exists": True, "visible": True, "text": str(n), "scope": "nav:消息"}
+
+
 # ---------------------------------------------------------------- 假页面
 class FakeCdp:
+    """角标固定成给的那一份。要模拟"这一拍变成了几条"就换 badge。"""
+
+    def __init__(self, b: dict | None = None):
+        self.b = b or badge(0)
+
     async def eval(self, _js: str):
-        return '{"exists":true,"visible":false,"text":"0","scope":"nav:消息"}'
+        return json.dumps(self.b)
 
 
 class FakeReader:
-    """只实现 cycle 用到的那几个方法。`opened` 记下谁被点开了。"""
+    """只实现 cycle 用到的那几个方法。`opened` 记谁被点开，`listed` 记读了几次列表。"""
 
-    def __init__(self, sessions: list[dict]):
+    def __init__(self, sessions: list[dict], b: dict | None = None):
         self._sessions = sessions
         self.opened: list[str] = []
-        self.cdp = FakeCdp()
+        self.listed = 0                 # sessions() 被调了几次
+        self.cdp = FakeCdp(b)
 
     async def reset_filter(self):
         return True
@@ -62,6 +77,7 @@ class FakeReader:
         return {}
 
     async def sessions(self):
+        self.listed += 1
         return [dict(s) for s in self._sessions]
 
     async def open(self, s):
@@ -81,23 +97,26 @@ async def fake_draft_one(r, s, idx, cache, use_jd):  # noqa: ANN001
 
 
 def run_case(sessions: list[dict], state: Path, log: Path, drafts: Path,
-             steps: int) -> list[FakeReader]:
+             steps: int = 1, b: dict | None = None, busy: str = ""):
     from agents.reply import draft as draftmod
 
-    reader = FakeReader(sessions)
-    old = (watch.STATE, watch.LOG, draftmod.DRAFT_DIR,
-           watch.ChatReader.attach, draftmod._draft_one)
+    reader = FakeReader(sessions, b)
+    old = (watch.STATE, watch.LOG, draftmod.DRAFT_DIR, unread.BADGE,
+           watch.ChatReader.attach, draftmod._draft_one, watch._busy_reason)
     watch.STATE, watch.LOG, draftmod.DRAFT_DIR = state, log, drafts
+    unread.BADGE = state.parent / "badge.json"     # 和状态文件同目录，用例间连续
     watch.ChatReader.attach = staticmethod(lambda *a, **k: _await(reader))  # type: ignore[assignment]
     draftmod._draft_one = fake_draft_one  # type: ignore[assignment]
+    watch._busy_reason = lambda: busy     # type: ignore[assignment]
     try:
-        out = []
+        outs = []
         for _ in range(steps):
-            out.append(asyncio.run(watch.cycle(make_page=False)))
-        return out
+            outs.append(asyncio.run(watch.cycle(make_page=False)))
+        return outs, reader
     finally:
-        (watch.STATE, watch.LOG, draftmod.DRAFT_DIR,
-         watch.ChatReader.attach, draftmod._draft_one) = old
+        (watch.STATE, watch.LOG, draftmod.DRAFT_DIR, unread.BADGE,
+         watch.ChatReader.attach, draftmod._draft_one,
+         watch._busy_reason) = old
 
 
 async def _await(x):
@@ -121,9 +140,12 @@ def main() -> int:
     chk("最后一句是我说的不开", not mine and why == "ball-mine")
     old, why = watch.judge(dict(base, time="11月01日"), st["seen"], now)
     chk("超过 72 小时不开", not old and why.startswith("expired"))
+    # 指纹看不出、但列表上带未读标记：说明对方又说了同一句
+    same_words, why = watch.judge(dict(base, unread=True), st["seen"], now)
+    chk("内容没变但带未读标记 → 开（unread-flag）",
+        same_words and why == "unread-flag")
 
     print("\n判据 12-2｜红点（只有提示、没有数字）不能当成 0")
-    from agents.reply import unread
     chk("可见+空文本 → 1 条（dot-only）",
         unread.parse_state({"exists": True, "visible": True, "text": ""})["count"] == 1)
     chk("隐藏的 0 → 0 条（hidden-zero）",
@@ -131,45 +153,95 @@ def main() -> int:
     chk("元素级不存在 → 0 且 ok=True",
         unread.parse_state({"exists": False})["count"] == 0)
 
+    print("\n判据 13｜差分：这一次和上一次比，判有没有新消息")
+    z = unread.parse_state(badge(0))
+    n1 = unread.parse_state(badge(1))
+    n3 = unread.parse_state(badge(3))
+    dot = unread.parse_state({"exists": True, "visible": True, "text": ""})
+    blind = unread.parse_state(badge(None))
+    chk("0 → 0：安静", unread.delta(z, z)["state"] == "quiet")
+    chk("0 → 3：新消息（new=True）", unread.delta(z, n3)["new"])
+    chk("3 → 1：不算新，但仍有未读（probe）",
+        not unread.delta(n3, n1)["new"] and unread.delta(n3, n1)["probe"])
+    chk("3 → 0：读完了（cleared）", unread.delta(n3, z)["state"] == "cleared")
+    chk("0 → 红点：也算新消息", unread.delta(z, dot)["new"])
+    chk("3 → 红点：数量不可比（coarse）", unread.delta(n3, dot)["state"] == "coarse")
+    chk("读不到：不判断（unreadable）", unread.delta(n3, blind)["state"] == "unreadable")
+    chk("上一次没读到：只重建基准（baseline）", unread.delta(blind, n3)["state"] == "baseline")
+    chk("没有历史：只记账（baseline）", unread.delta({}, n3)["state"] == "baseline")
+    chk("上一条记录整份传进来也认", unread.delta({"last": z}, n3)["new"])
+
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         state, log, drafts = tmp / "state.json", tmp / "log.jsonl", tmp / "drafts"
         # 别把观测记录写进仓库的 data/ui（测试不该留痕）
-        from agents.reply import unread as unreadmod
-        old_trace = unreadmod.TRACE
-        unreadmod.TRACE = tmp / "trace.jsonl"
+        old_paths = (unread.TRACE, unread.BADGE, unread.ALERT, unread.UI)
+        unread.TRACE, unread.ALERT = tmp / "trace.jsonl", tmp / "alert.json"
+        unread.UI = tmp / "unread.json"
         sess = [
             {"hr": "甲", "company": "A公司", "time": "13:50", "last": "在吗", "last_from": ""},
             {"hr": "乙", "company": "B公司", "time": "13:40", "last": "收到", "last_from": "me"},
         ]
 
         print("\n判据 12-3｜首拍只建基线，一条都不开")
-        r1 = run_case(sess, state, log, drafts, steps=1)[0]
-        reader = FakeReader([])      # 只为读 opened，真正的记录在下面重跑
-        chk("baseline=True", r1.get("baseline") is True)
+        outs, _ = run_case(sess, state, log, drafts, b=badge(0))
+        r1 = outs[0]
+        chk("baseline=True", r1.get("baseline") is True, str(r1.get("baseline")))
         chk("opened == 0", r1.get("opened") == 0, str(r1.get("opened")))
         chk("快照写了两条", len(json.loads(state.read_text())["seen"]) == 2)
 
-        print("\n判据 12-4｜没有新回复 → 零动作")
-        r2 = run_case(sess, state, log, drafts, steps=1)[0]
-        chk("opened == 0", r2.get("opened") == 0, str(r2.get("opened")))
+        print("\n判据 14｜角标没变 → 连列表都不读")
+        outs, reader = run_case(sess, state, log, drafts, b=badge(0))
+        r2 = outs[0]
+        chk("delta == quiet", r2.get("delta") == "quiet", str(r2.get("delta")))
+        chk("opened == 0", r2.get("opened") == 0)
+        chk("没调用 sessions()（零页面动作）", reader.listed == 0, str(reader.listed))
         chk("drafted == 0", r2.get("drafted") == 0)
 
-        print("\n判据 12-5｜只有内容变了的那一条会被打开")
+        print("\n判据 12-5｜角标从 0 变 1，只开内容变了的那一条")
         sess2 = [dict(sess[0], last="还在看机会吗"), dict(sess[1])]
-        outs = run_case(sess2, state, log, drafts, steps=1)
+        outs, reader = run_case(sess2, state, log, drafts, b=badge(1))
         r3 = outs[0]
+        chk("delta == rise", r3.get("delta") == "rise", str(r3.get("delta")))
         chk("只开 1 条", r3.get("opened") == 1, str(r3.get("opened")))
         chk("开的是甲", [x.get("hr") for x in r3.get("rows", [])] == ["甲"],
             str([x.get("hr") for x in r3.get("rows", [])]))
-        chk("之后不再重复开",
-            run_case(sess2, state, log, drafts, steps=1)[0].get("opened") == 0)
+        chk("只读了两屏列表", reader.listed == 2, str(reader.listed))
+
+        print("\n判据 12-5b｜角标回到 0（我读过了）→ 内容变了也不开")
+        outs, reader = run_case(sess2, state, log, drafts, b=badge(0))
+        r4 = outs[0]
+        chk("delta == cleared", r4.get("delta") == "cleared", str(r4.get("delta")))
+        chk("opened == 0", r4.get("opened") == 0)
+        chk("没读列表", reader.listed == 0, str(reader.listed))
+
+        print("\n判据 15｜读不到角标 / 投递在跑 → 不猜、不抢")
+        outs, reader = run_case(sess2, state, log, drafts, b=badge(None))
+        r5 = outs[0]
+        chk("delta == unreadable", r5.get("delta") == "unreadable", str(r5.get("delta")))
+        chk("opened == 0", r5.get("opened") == 0)
+        chk("没读列表", reader.listed == 0, str(reader.listed))
+        outs, reader = run_case(sess2, state, log, drafts, b=badge(5), busy="投递在跑")
+        r6 = outs[0]
+        chk("投递在跑整拍跳过", bool(r6.get("skipped")), str(r6.get("skipped")))
+        chk("跳过时零动作", reader.listed == 0 and r6.get("opened") == 0)
+        bpath = state.parent / "badge.json"
+        chk("角标状态没被这一拍改写",
+            json.loads(bpath.read_text())["state"] == "unreadable",
+            bpath.read_text()[:80])
 
         print("\n判据 12-6｜落盘与日志")
         files = list(drafts.glob("watch_*.jsonl"))
         chk("生成 watch_*.jsonl", len(files) >= 1, str(files))
         chk("日志有记录", log.exists() and log.read_text().strip() != "")
-        unreadmod.TRACE = old_trace
+        chk("trace 带 delta 字段",
+            "delta" in (unread.TRACE.read_text(encoding="utf-8").splitlines()[0]))
+        chk("角标状态落盘", bpath.exists()
+            and "history" in bpath.read_text(encoding="utf-8"))
+        chk("页面读的那份带差分结论",
+            json.loads((tmp / "unread.json").read_text())["delta"] in
+            ("cleared", "quiet", "rise", "unreadable", "same", "fall", "coarse"))
+        unread.TRACE, unread.BADGE, unread.ALERT, unread.UI = old_paths
 
     print("\n判据 12-7｜源码级：不发送")
     src = (ROOT / "agents" / "reply" / "watch.py").read_text(encoding="utf-8")
@@ -177,6 +249,11 @@ def main() -> int:
     send_hits = re.findall(r"(send_msg|send_message|click_send|btn-send|Input\.insertText|press\(.Enter)",
                            src)
     chk("无任何发送调用", not send_hits, str(send_hits))
+    auto = ((ROOT / "web" / "server.py").read_text(encoding="utf-8")
+            .split("def _auto_watch")[-1].split("def main")[0])
+    chk("自动盯消息的线程里也没有发送动作",
+        not re.search(r"(agents\.reply\.send|from \. import send|btn-send|click_send)",
+                      auto))
 
     print(f"\n合计：{OK} 通过 / {FAIL} 失败")
     return 0 if FAIL == 0 else 1
